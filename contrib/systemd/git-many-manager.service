@@ -1,0 +1,22 @@
+[Unit]
+Description=git-many-manager repository sync daemon
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=git-many-manager
+Group=git-many-manager
+WorkingDirectory=/var/lib/git-many-manager
+StateDirectory=git-many-manager
+StateDirectoryMode=0700
+Environment="HOME=/var/lib/git-many-manager"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+ExecStart=/usr/local/bin/git-many-manager --state-dir /var/lib/git-many-manager daemon
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target

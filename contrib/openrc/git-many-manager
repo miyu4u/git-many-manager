@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+
+description="git-many-manager repository sync daemon"
+supervisor=supervise-daemon
+command=/usr/local/bin/git-many-manager
+command_args="--state-dir /var/lib/git-many-manager daemon"
+command_user=git-many-manager:git-many-manager
+directory=/var/lib/git-many-manager
+retry="TERM/90/KILL/5"
+respawn_delay=5
+respawn_max=5
+respawn_period=60
+
+export HOME=/var/lib/git-many-manager
+export PATH="/usr/local/bin:$PATH"
+
+depend() {
+    need net
+}

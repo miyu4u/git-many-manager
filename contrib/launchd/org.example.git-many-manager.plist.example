@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  macOS GUI LaunchAgent example. In a private copy, replace the binary
+  path, the state path, and PATH with absolute paths for the login account.
+  launchd does not expand tilde or shell variables in plist values.
+  Use the same state directory for terminal commands and this service.
+  Check Git, curl, the selected agent, and noninteractive authentication in
+  the GUI environment. The job does not inherit the terminal's SSH_AUTH_SOCK.
+  Put DISCORD_WEBHOOK_URL in the private .env file in the state directory.
+  Configure rolling task logs in config.json in the same directory.
+
+  To register manually from the logged-in account, save the edited copy as:
+    ~/Library/LaunchAgents/org.example.git-many-manager.plist
+
+  Check, then load the saved copy:
+    plist="$HOME/Library/LaunchAgents/org.example.git-many-manager.plist"
+    plutil -lint "$plist" && launchctl bootstrap "gui/$(id -u)" "$plist"
+
+  To unload:
+    launchctl bootout "gui/$(id -u)/org.example.git-many-manager"
+-->
+<dict>
+    <key>Label</key>
+    <string>org.example.git-many-manager</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/absolute/path/to/git-many-manager</string>
+        <string>--state-dir</string>
+        <string>/absolute/path/to/state</string>
+        <string>daemon</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
