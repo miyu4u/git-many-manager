@@ -8,6 +8,8 @@ use std::{
 use tempfile::TempDir;
 
 mod recovery;
+mod recovery_extra;
+mod recovery_part2;
 mod registration;
 mod status;
 mod sync;

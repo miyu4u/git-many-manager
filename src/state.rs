@@ -14,6 +14,51 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(all(feature = "test-fault-injection", not(debug_assertions)))]
+compile_error!("test-fault-injection must not be enabled in release builds");
+
+#[cfg(feature = "test-fault-injection")]
+fn fault(entry: &Entry, point: &str) -> Result<(), String> {
+    if let Some(path) = std::env::var_os("GMM_TEST_STATE_IO_TRACE") {
+        let event = match point {
+            "before" => "file-sync",
+            "after" => "replace",
+            "saved" => "directory-sync",
+            _ => unreachable!(),
+        };
+        let mut trace = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(io_error)?;
+        writeln!(trace, "{event}").map_err(io_error)?;
+    }
+    let phase = match &entry.hold {
+        Some(Hold::Pending { .. }) => "pending",
+        Some(Hold::Approved { .. }) => "approved",
+        Some(Hold::Active { operation }) => match operation.stage {
+            crate::recovery::Stage::Snapshot if operation.snapshot.is_some() => "snapshot_prepared",
+            crate::recovery::Stage::Snapshot => "snapshot",
+            crate::recovery::Stage::Merge => "merge",
+            crate::recovery::Stage::CleanMerge(_) => "clean_merge",
+            crate::recovery::Stage::Conflict => "conflict",
+            crate::recovery::Stage::FastForward => "fast_forward",
+        },
+        None => "clear",
+        _ => return Ok(()),
+    };
+    let value = std::env::var("GMM_TEST_STATE_FAULT").unwrap_or_default();
+    if value == format!("{phase}:{point}:error") {
+        return Err(format!("injected state failure at {phase}:{point}"));
+    }
+    if value == format!("{phase}:{point}:kill") {
+        // SAFETY: raising SIGKILL targets this process only.
+        unsafe { libc::raise(libc::SIGKILL) };
+        unreachable!();
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
@@ -138,6 +183,14 @@ impl Store {
     /// # Errors
     /// JSON 직렬화, 파일 교체 또는 디스크 동기화에 실패하면 오류를 반환한다.
     pub fn save_entry(&self, id: u64, entry: &Entry) -> Result<(), String> {
+        #[cfg(feature = "test-fault-injection")]
+        {
+            self.write_with(&format!("repo-{id}.json"), entry, |after| {
+                fault(entry, if after { "after" } else { "before" })
+            })?;
+            fault(entry, "saved")
+        }
+        #[cfg(not(feature = "test-fault-injection"))]
         self.write(&format!("repo-{id}.json"), entry)
     }
     /// 등록 ID의 잠금을 기다리지 않고 시도한다. 사용 중이면 `None`, 획득하면 잠금 핸들을 반환한다.
