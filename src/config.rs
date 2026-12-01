@@ -147,6 +147,7 @@ pub(super) struct Config {
     pub(super) log: LogConfig,
     pub(super) scheduler: SchedulerConfig,
     pub(super) fetch: FetchPolicy,
+    pub(super) commit_message: Option<crate::agents::MessageConfig>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +291,11 @@ impl Config {
             return Err(format!(
                 "{CONFIG_FILE}: fetch.min_interval_ms must be 0–{MAX_FETCH_INTERVAL_MS} and fetch.max_concurrent must be 1–{MAX_FETCH_CONCURRENCY}"
             ));
+        }
+        if let Some(message) = &config.commit_message {
+            message
+                .validate()
+                .map_err(|field| format!("{CONFIG_FILE}: invalid commit_message.{field}"))?;
         }
         Ok(config)
     }

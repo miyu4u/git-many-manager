@@ -1,4 +1,5 @@
 pub mod agents;
+mod commit_message;
 mod config;
 mod fetch_limit;
 mod git;
@@ -351,7 +352,10 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
                 (Some(commit), module.as_deref())
             }
             Some(Hold::Active { operation })
-                if matches!(operation.stage, recovery::Stage::Reconcile) =>
+                if matches!(
+                    operation.stage,
+                    recovery::Stage::Reconcile | recovery::Stage::ReconcileMessage(_)
+                ) =>
             {
                 (Some(&operation.current), operation.module.as_deref())
             }

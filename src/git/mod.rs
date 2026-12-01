@@ -1,4 +1,6 @@
 mod command;
+mod commit_summary;
+pub(crate) use commit_summary::{safe_path as safe_commit_path, summarize_commit};
 mod conflict;
 mod remote;
 mod sync;
@@ -11,4 +13,4 @@ pub(crate) use remote::{
 };
 pub(crate) use sync::sync_node;
 pub use worktree::{Target, inspect};
-pub(crate) use worktree::{ancestor, head, idle, oid, validate};
+pub(crate) use worktree::{ancestor, check_merge, head, idle, oid, validate};

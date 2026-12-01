@@ -59,7 +59,107 @@ pub fn capture(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, 
     Ok((status, bytes))
 }
 
-/// 프로세스 종료와 회수를 시도하고, 실패하면 원래 진단에 정리 실패를 덧붙인다.
+/// 표준 입력 설정을 유지하면서 프로세스의 제한된 출력을 수집한다.
+/// # Errors
+/// 실행·수집 오류, 시간 초과, 출력 한도 또는 종료 요청을 분류한다.
+pub(crate) fn capture_bounded(
+    command: &mut Command,
+    timeout: Duration,
+    limit: usize,
+) -> Result<(ExitStatus, Vec<u8>), &'static str> {
+    use std::os::fd::AsRawFd;
+    if crate::runtime::shutdown_requested() {
+        return Err("cancelled");
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|_| "spawn")?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let fd = stdout.as_raw_fd();
+    // SAFETY: stdout owns this descriptor throughout the polling loop.
+    let ready = unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } >= 0;
+    let deadline = Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    let mut eof = false;
+    let mut buf = [0; 4096];
+    let failure = loop {
+        if !ready {
+            break "capture";
+        }
+        if crate::runtime::shutdown_requested() {
+            break "cancelled";
+        }
+        if Instant::now() >= deadline {
+            break "timeout";
+        }
+        if !eof {
+            match stdout.read(&mut buf) {
+                Ok(0) => eof = true,
+                Ok(n) => {
+                    if bytes.len() + n > limit {
+                        break "output_limit";
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                    continue;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(_) => break "capture",
+            }
+        }
+        // Reserve the group ID through cleanup by observing exit before reaping.
+        if eof {
+            match exited(&child) {
+                Ok(true) => {
+                    let signalled = signal_group(&child) || exited_group_is_empty(&child);
+                    let status = child.wait().map_err(|_| "cleanup")?;
+                    return if signalled {
+                        Ok((status, bytes))
+                    } else {
+                        Err("cleanup")
+                    };
+                }
+                Ok(false) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break "capture",
+            }
+        }
+        thread::sleep(
+            PROCESS_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+        );
+    };
+    if kill_and_reap(&mut child) {
+        Err(failure)
+    } else {
+        Err("cleanup")
+    }
+}
+
+fn exited(child: &Child) -> io::Result<bool> {
+    // SAFETY: waitid writes through a valid pointer. Zero initialization covers WNOHANG.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result == 0 {
+        Ok(unsafe { info.si_pid() } != 0)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// 프로세스를 종료하고 정리 실패를 진단에 덧붙인다.
 fn stop(child: &mut Child, reason: &str) -> String {
     if kill_and_reap(child) {
         reason.to_owned()
@@ -71,9 +171,7 @@ fn stop(child: &mut Child, reason: &str) -> String {
 #[cfg(unix)]
 /// 프로세스 그룹에 종료 신호를 보내고 직접 실행한 자식 프로세스를 회수한다.
 fn kill_and_reap(child: &mut Child) -> bool {
-    // SAFETY: process_group(0) made the unreaped child's PID its process group ID.
-    let signalled = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } == 0
-        || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    let signalled = signal_group(child);
     if !signalled && child.kill().is_err() {
         return false;
     }
@@ -81,8 +179,46 @@ fn kill_and_reap(child: &mut Child) -> bool {
     signalled && reaped
 }
 
+#[cfg(unix)]
+fn signal_group(child: &Child) -> bool {
+    // SAFETY: process_group(0) made the unreaped child's PID its process group ID.
+    (unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } == 0)
+        || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "macos")]
+fn exited_group_is_empty(child: &Child) -> bool {
+    // Darwin can return EPERM when the group contains only its exited leader.
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = [0 as libc::pid_t; 32];
+    // SAFETY: errno belongs to this thread and the PID buffer is valid for its full length.
+    let (bytes, errno) = unsafe {
+        let errno = libc::__error();
+        *errno = 0;
+        let bytes = libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            child.id(),
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        );
+        (bytes, *errno)
+    };
+    (bytes == 0 && errno == 0)
+        || (bytes == std::mem::size_of::<libc::pid_t>() as libc::c_int
+            && pids[0] == child.id() as libc::pid_t)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exited_group_is_empty(_: &Child) -> bool {
+    false
+}
+
 #[cfg(not(unix))]
 /// 직접 실행한 자식 프로세스를 종료하고 회수하며, 두 작업이 모두 성공해야 참이다.
 fn kill_and_reap(child: &mut Child) -> bool {
     child.kill().is_ok() && child.wait().is_ok()
 }
+
+#[cfg(test)]
+#[path = "process.spec.rs"]
+mod tests;

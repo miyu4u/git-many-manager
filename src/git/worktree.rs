@@ -157,7 +157,7 @@ pub(crate) fn ancestor(root: &Path, before: &str, after: &str) -> Result<bool, S
 ///
 /// # Errors
 /// 부모 커밋을 읽을 수 없거나 예상한 값과 다르면 오류를 반환한다.
-pub(super) fn check_merge(root: &Path, current: &str, incoming: &str) -> Result<(), String> {
+pub(crate) fn check_merge(root: &Path, current: &str, incoming: &str) -> Result<(), String> {
     if head(root)? != current || commit_at(root, "merge state", "MERGE_HEAD^{commit}")? != incoming
     {
         return Err("merge state: unexpected parents".into());

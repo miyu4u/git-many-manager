@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     Hold, Repo,
+    commit_message::{self, Prepared},
     config::{
         CONFLICT_RESOLVED, MERGE_COMMIT_MESSAGE, SNAPSHOT_COMMIT_MESSAGE, SYNC_PENDING, SYNC_READY,
         SYNC_UNCHANGED,
@@ -88,13 +89,28 @@ pub(crate) fn sync_node(
             "--",
         ],
     )? {
-        let evidence = commit_evidence(store, root, note.message(SNAPSHOT_COMMIT_MESSAGE))?;
-        let message = evidence.message.clone();
-        operation.snapshot = Some(evidence);
+        let parents = [operation.current.as_str()];
+        let draft = commit_message::prepare(
+            store,
+            repo,
+            scope,
+            "snapshot",
+            &parents,
+            SNAPSHOT_COMMIT_MESSAGE,
+        )?;
+        let text = draft.as_ref().map_or(SNAPSHOT_COMMIT_MESSAGE, |m| &m.text);
+        let evidence = commit_evidence(store, root, note.message(text), draft.as_ref())?;
+        operation.snapshot = Some(evidence.clone());
         hold(Some(Hold::Active {
             operation: operation.clone(),
         }))?;
-        git(root, "commit snapshot", &["commit", "-m", &message])?;
+        if let Some(candidate) = &draft {
+            candidate.recheck(repo, scope, &parents)?;
+        }
+        commit_message::commit(root, "commit snapshot", &evidence.message, draft.is_some())?;
+        if draft.is_some() {
+            Prepared::verify(root, &head(root)?, &parents, &evidence)?;
+        }
     }
     let current = head(root)?;
     operation.current = current.clone();
@@ -181,16 +197,44 @@ pub(crate) fn sync_node(
         return Err("merge: unexpected unresolved index".into());
     }
     scope.apply(scope.plan_merge()?)?;
-    let mut message = note.message(MERGE_COMMIT_MESSAGE);
-    if !resolved {
+    let parents = [current.as_str(), incoming.as_str()];
+    let kind = if resolved { "conflict-merge" } else { "merge" };
+    let draft = commit_message::prepare(store, repo, scope, kind, &parents, MERGE_COMMIT_MESSAGE)?;
+    let mut message = note.message(draft.as_ref().map_or(MERGE_COMMIT_MESSAGE, |m| &m.text));
+    let mut evidence = None;
+    if !resolved || draft.is_some() {
         check_merge(root, &current, &incoming)?;
-        let evidence = commit_evidence(store, root, message)?;
-        message = evidence.message.clone();
-        operation.stage = Stage::CleanMerge(evidence);
+        let saved = if resolved {
+            CommitEvidence {
+                tree: draft
+                    .as_ref()
+                    .expect("prepared conflict message")
+                    .tree
+                    .clone(),
+                message,
+            }
+        } else {
+            commit_evidence(store, root, message, draft.as_ref())?
+        };
+        message = saved.message.clone();
+        operation.stage = if resolved {
+            Stage::ConflictMessage(saved.clone())
+        } else {
+            Stage::CleanMerge(saved.clone())
+        };
         hold(Some(Hold::Active { operation }))?;
+        evidence = Some(saved);
     }
-    git(root, "commit merge", &["commit", "-m", &message])?;
+    if let Some(candidate) = &draft {
+        candidate.recheck(repo, scope, &parents)?;
+    }
+    commit_message::commit(root, "commit merge", &message, draft.is_some())?;
     let merged = head(root)?;
+    if draft.is_some()
+        && let Some(saved) = evidence
+    {
+        Prepared::verify(root, &merged, &parents, &saved)?;
+    }
     scope.verify_outgoing(&merged, &incoming)?;
     if resolved && !repo.auto_push {
         hold(Some(Hold::Pending {
@@ -212,6 +256,7 @@ fn commit_evidence(
     store: &Store,
     root: &std::path::Path,
     message: String,
+    prepared: Option<&Prepared>,
 ) -> Result<CommitEvidence, String> {
     let token_file = tempfile::NamedTempFile::new_in(store.root())
         .map_err(|_| "cannot create recovery token")?;
@@ -221,7 +266,10 @@ fn commit_evidence(
         .and_then(|s| s.to_str())
         .ok_or("invalid recovery token")?;
     Ok(CommitEvidence {
-        tree: line(root, "recovery tree", &["write-tree"])?,
+        tree: match prepared {
+            Some(candidate) => candidate.tree.clone(),
+            None => line(root, "recovery tree", &["write-tree"])?,
+        },
         message: format!("{message}\nRecovery-Token: {token}"),
     })
 }

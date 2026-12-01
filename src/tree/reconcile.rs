@@ -1,7 +1,9 @@
 use super::{Scope, inventory, node};
 use crate::{
-    Hold, Repo, git,
-    recovery::{Operation, Stage},
+    Hold, Repo,
+    commit_message::{self, Prepared},
+    git,
+    recovery::{CommitEvidence, Operation, Stage},
     state::{Entry, Store},
 };
 use std::path::Path;
@@ -121,11 +123,25 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
             return Err("merge did not complete; preserve the hold, resolve and commit in this target then run resume ROOT, or run git merge --abort there and resume ROOT to restore the original pending commit".into());
         }
         scope.apply(scope.plan_merge()?)?;
-        git::git(
-            &child.path,
-            "reconcile commit",
-            &["commit", "-m", "Reconcile pending commit with upstream"],
-        )?;
+        let parents = [commit.as_str(), incoming.as_str()];
+        let fallback = "Reconcile pending commit with upstream";
+        let draft =
+            commit_message::prepare(store, &child, &scope, "reconcile", &parents, fallback)?;
+        if let Some(candidate) = draft {
+            let evidence = CommitEvidence {
+                tree: candidate.tree.clone(),
+                message: candidate.text.clone(),
+            };
+            if let Some(Hold::Active { operation }) = &mut entry.hold {
+                operation.stage = Stage::ReconcileMessage(evidence.clone());
+            }
+            store.save_entry(repo.id, entry)?;
+            candidate.recheck(&child, &scope, &parents)?;
+            commit_message::commit(&child.path, "reconcile commit", &evidence.message, true)?;
+            Prepared::verify(&child.path, &git::head(&child.path)?, &parents, &evidence)?;
+        } else {
+            commit_message::commit(&child.path, "reconcile commit", fallback, false)?;
+        }
         // The dedicated recovery stage always produces Pending, even with auto-push enabled.
         super::recovery::resume(store, repo, entry)
     })();

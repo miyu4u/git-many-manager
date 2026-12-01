@@ -307,6 +307,11 @@ fn schedule(store: &Store, active: &mut HashMap<u64, Worker>) -> Result<(), Stri
 /// 종료 신호 처리기와 스케줄러 사이에서 공유하는 신규 작업 중단 플래그다.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// 데몬에 종료 요청이 접수됐는지 반환한다.
+pub(crate) fn shutdown_requested() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
 /// 신호 처리기에서는 원자 플래그만 설정하여 스케줄러에 중단을 요청한다.
 extern "C" fn request_stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);

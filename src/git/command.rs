@@ -13,6 +13,21 @@ use crate::{
 /// # Errors
 /// 프로세스를 실행하거나 제한 시간 안에 출력을 수집하지 못하면 단계명이 포함된 오류를 반환한다.
 pub(crate) fn run(cwd: &Path, phase: &str, args: &[&str]) -> Result<(ExitStatus, Vec<u8>), String> {
+    process::capture(&mut command(cwd, args), GIT_TIMEOUT)
+        .map_err(|_| format!("{phase}: could not run Git command (timeout {GIT_TIMEOUT:?})"))
+}
+
+/// Git stdout 수집량을 제한한다. 실행 실패와 정리 실패를 분류해 반환한다.
+pub(super) fn bounded(cwd: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, &'static str> {
+    let (status, output) = process::capture_bounded(&mut command(cwd, args), GIT_TIMEOUT, limit)?;
+    if status.success() {
+        Ok(output)
+    } else {
+        Err("summary")
+    }
+}
+
+fn command(cwd: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     // The daemon's environment must not redirect Git's repository, index or config.
     for (name, _) in std::env::vars_os() {
@@ -55,8 +70,7 @@ pub(crate) fn run(cwd: &Path, phase: &str, args: &[&str]) -> Result<(ExitStatus,
             "rerere.enabled=false",
         ])
         .args(args);
-    process::capture(&mut cmd, GIT_TIMEOUT)
-        .map_err(|_| format!("{phase}: could not run Git command (timeout {GIT_TIMEOUT:?})"))
+    cmd
 }
 
 /// Git 명령이 성공하면 표준 출력을 바이트로 반환한다.

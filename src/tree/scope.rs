@@ -26,6 +26,15 @@ pub(crate) struct Checkout {
 }
 
 impl Scope<'_> {
+    /// 등록 루트의 절대 경로를 반환한다.
+    pub(crate) fn registration_root(&self) -> &Path {
+        &self.repo.path
+    }
+
+    /// 루트 기준 모듈 경로를 반환한다.
+    pub(crate) fn module_prefix(&self) -> &Path {
+        self.prefix
+    }
     /// 현재 범위의 작업 트리 경로를 반환한다.
     pub(super) fn root(&self) -> PathBuf {
         self.repo.path.join(self.prefix)
