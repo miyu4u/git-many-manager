@@ -3,6 +3,7 @@ mod reconcile;
 mod recovery;
 pub(crate) use detach::{Plan as DetachPlan, recover_and_publish};
 pub(crate) use reconcile::reconcile;
+pub(crate) use recovery::verify_commit;
 mod scope;
 pub(crate) use recovery::{approve, resume};
 

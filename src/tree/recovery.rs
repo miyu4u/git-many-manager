@@ -88,7 +88,10 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
         return Err("recovery: recorded clean merge parents did not diverge".into());
     }
     let head = git::head(&target.path)?;
-    if matches!(operation.stage, Stage::Reconcile) {
+    if matches!(
+        operation.stage,
+        Stage::Reconcile | Stage::ReconcileMessage(_)
+    ) {
         if operation.initial_head != operation.current
             || git::ancestor(&target.path, &operation.current, &operation.incoming)?
             || git::ancestor(&target.path, &operation.incoming, &operation.current)?
@@ -107,6 +110,11 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
             if parents != format!("{head} {} {}", operation.current, operation.incoming) {
                 return Err("recovery: HEAD does not match recorded reconcile parents; preserve the hold and inspect manually".into());
             }
+        }
+        if head != operation.current
+            && let Stage::ReconcileMessage(evidence) = &operation.stage
+        {
+            verify_commit(&target.path, &head, evidence)?;
         }
         let scope = Scope {
             store,
@@ -187,6 +195,9 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
         } else {
             false
         };
+        if let Stage::ConflictMessage(evidence) = &operation.stage {
+            verify_commit(&target.path, &head, evidence)?;
+        }
         scope.verify_outgoing(&head, &operation.incoming)?;
         if clean_merge {
             git::validate(&target)?;
@@ -209,7 +220,11 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
     store.save_entry(repo.id, entry)
 }
 
-fn verify_commit(root: &Path, head: &str, evidence: &CommitEvidence) -> Result<(), String> {
+pub(crate) fn verify_commit(
+    root: &Path,
+    head: &str,
+    evidence: &CommitEvidence,
+) -> Result<(), String> {
     if !git::oid(&evidence.tree) {
         return Err("recovery: invalid recorded tree".into());
     }

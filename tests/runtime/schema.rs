@@ -72,3 +72,55 @@ fn unsupported_and_invalid_versions_fail_before_running_the_command() {
         assert_eq!(fs::read_to_string(&config).unwrap(), input);
     }
 }
+
+#[test]
+fn commit_message_config_reports_invalid_fields_at_the_cli_boundary() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.state).unwrap();
+    let path = f.state.join("config.json");
+    let valid = serde_json::json!({"commit_message": {
+        "harness": "hermes", "model": "gpt-6-luna:low", "python": "/fixture/python",
+        "hermes_install": "/fixture/install", "hermes_home": "/fixture/profile"
+    }});
+    for (field, value, diagnostic) in [
+        (
+            "timeout_secs",
+            serde_json::json!(0),
+            "invalid commit_message.timeout_secs",
+        ),
+        (
+            "timeout_secs",
+            serde_json::json!(121),
+            "invalid commit_message.timeout_secs",
+        ),
+        (
+            "timeout_secs",
+            serde_json::json!("20"),
+            "invalid config.json",
+        ),
+        (
+            "model",
+            serde_json::json!("gpt-6-luna:unknown"),
+            "invalid commit_message.model",
+        ),
+        (
+            "public_paths",
+            serde_json::json!({"1": ["secret.txt"]}),
+            "invalid commit_message.public_paths",
+        ),
+        (
+            "unknown",
+            serde_json::json!(true),
+            "unknown field `unknown`",
+        ),
+    ] {
+        let mut input = valid.clone();
+        input["commit_message"][field] = value;
+        fs::write(&path, input.to_string()).unwrap();
+        let output = f.explicit().args(["status", "--json"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
+    }
+    fs::write(&path, valid.to_string()).unwrap();
+    assert_eq!(f.ok(&["status", "--json"]).stdout, b"[]\n");
+}

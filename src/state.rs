@@ -41,9 +41,13 @@ fn fault(entry: &Entry, point: &str) -> Result<(), String> {
             crate::recovery::Stage::Snapshot => "snapshot",
             crate::recovery::Stage::Merge => "merge",
             crate::recovery::Stage::CleanMerge(_) => "clean_merge",
-            crate::recovery::Stage::Conflict => "conflict",
+            crate::recovery::Stage::Conflict | crate::recovery::Stage::ConflictMessage(_) => {
+                "conflict"
+            }
             crate::recovery::Stage::FastForward => "fast_forward",
-            crate::recovery::Stage::Reconcile => "reconcile",
+            crate::recovery::Stage::Reconcile | crate::recovery::Stage::ReconcileMessage(_) => {
+                "reconcile"
+            }
         },
         None => "clear",
         _ => return Ok(()),
@@ -65,6 +69,7 @@ pub struct Store {
     root: PathBuf,
     logger: OperationLogger,
     scheduler: SchedulerConfig,
+    commit_message: Option<crate::agents::MessageConfig>,
     fetch: FetchPolicy,
 }
 
@@ -124,6 +129,7 @@ impl Store {
             root,
             logger: OperationLogger::new(config.log),
             scheduler: config.scheduler,
+            commit_message: config.commit_message,
             fetch: config.fetch,
         })
     }
@@ -132,6 +138,11 @@ impl Store {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    /// 현재 Store가 읽은 메시지 생성 설정을 반환한다.
+    pub(crate) fn commit_message(&self) -> Option<&crate::agents::MessageConfig> {
+        self.commit_message.as_ref()
+    }
+
     /// 현재 상태 디렉터리의 설정을 적용한 작업 로거를 반환한다.
     pub(crate) fn logger(&self) -> &OperationLogger {
         &self.logger

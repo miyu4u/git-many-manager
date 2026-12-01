@@ -7,6 +7,7 @@ use std::{
 };
 use tempfile::TempDir;
 
+pub(crate) mod commit_message;
 mod reconcile;
 #[cfg(feature = "test-fault-injection")]
 mod reconcile_faults;

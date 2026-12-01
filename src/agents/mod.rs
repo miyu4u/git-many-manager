@@ -3,6 +3,10 @@ use std::time::Duration;
 
 mod cli;
 mod hermes_cli;
+mod hermes_message;
+mod message_config;
+pub(crate) use hermes_message::generate as generate_commit_message;
+pub(crate) use message_config::MessageConfig;
 
 pub(crate) use cli::resolve;
 pub use hermes_cli::HermesAgentCLI;

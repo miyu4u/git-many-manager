@@ -29,6 +29,11 @@ fn reconcile_nested_pending_never_publishes_parent_before_child_approval(interru
         "false",
     ]);
     checked(f.cli(&args), &args);
+    let calls = crate::cli::commit_message::configure_message(
+        f.tmp.path(),
+        crate::cli::commit_message::REPLY,
+        &["mid/leaf/base"],
+    );
     let before = f.remote_tips();
     let peer = f.tmp.path().join("reconcile-leaf-peer");
     clone_into(&f.leaf_remote, &peer);
@@ -65,6 +70,19 @@ fn reconcile_nested_pending_never_publishes_parent_before_child_approval(interru
         checked(f.cli(&["reconcile", path_str(&f.root)]), &["reconcile"]);
     }
     let merged = tip(&f.leaf, "HEAD");
+    let requests = crate::cli::commit_message::read_calls(&calls);
+    assert_eq!(requests.len(), 3);
+    for (request, kind) in requests
+        .iter()
+        .zip(["snapshot", "conflict-merge", "reconcile"])
+    {
+        assert_eq!(request["kind"], kind);
+    }
+    assert_eq!(
+        requests[0]["changes"]["public_paths"],
+        serde_json::json!(["base"])
+    );
+    assert!(git(&f.leaf, &["show", "-s", "--format=%B", "HEAD"]).contains("Generated fixture"));
     assert_ne!(merged, original);
     for parent in [&original, &incoming] {
         git(&f.leaf, &["merge-base", "--is-ancestor", parent, &merged]);
