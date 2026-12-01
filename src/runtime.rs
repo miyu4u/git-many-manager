@@ -32,7 +32,14 @@ pub(super) fn lock_repo(store: &Store, id: u64) -> Result<std::fs::File, String>
 /// 내부 복구 상태를 조회와 기록에 사용하는 고정 상태 이름으로 변환한다.
 pub(super) fn state_name(hold: &Option<Hold>) -> &'static str {
     match hold {
-        Some(Hold::Pending { .. }) => SYNC_PENDING,
+        Some(Hold::Pending { .. } | Hold::Approved { .. }) => SYNC_PENDING,
+        Some(Hold::Active { operation }) => {
+            if operation.blocked {
+                "blocked"
+            } else {
+                "interrupted_integration"
+            }
+        }
         Some(Hold::Blocked) => "blocked",
         Some(Hold::Integrating) => "interrupted_integration",
         None => SYNC_READY,
@@ -65,10 +72,18 @@ pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'sta
     }
     let prior = entry.last.clone();
     let note = CommitNote::new(trigger, &repo, store.scheduler_config());
+    let mut state_write_failed = false;
     let result = tree::sync(store, &repo, &note, |hold| {
         entry.hold = hold;
-        store.save_entry(id, &entry)
+        let saved = store.save_entry(id, &entry);
+        state_write_failed |= saved.is_err();
+        saved
     });
+    // A failed atomic replacement may already have reached disk. Never overwrite
+    // that uncertain state with a later error/status update.
+    if state_write_failed {
+        return result;
+    }
     let (event, last) = match &result {
         Ok(outcome) => {
             let event = match *outcome {
@@ -82,7 +97,10 @@ pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'sta
             if matches!(entry.hold, Some(Hold::Integrating)) {
                 entry.hold = Some(Hold::Blocked);
             }
-            let event = if matches!(entry.hold, Some(Hold::Blocked)) {
+            if let Some(Hold::Active { operation }) = &mut entry.hold {
+                operation.blocked = true;
+            }
+            let event = if matches!(entry.hold, Some(Hold::Blocked | Hold::Active { .. })) {
                 "sync_blocked"
             } else {
                 "sync_failed"

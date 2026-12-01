@@ -1,7 +1,7 @@
 use super::{
-    command::{boolean, failed, git, run},
+    command::{boolean, failed, git, line, run},
     conflict::resolve_conflicts,
-    remote::{fetch_target, push},
+    remote::{PushError, fetch_target, push},
     worktree::{ancestor, check_merge, head, idle, unmerged, validate},
 };
 use crate::{
@@ -10,6 +10,7 @@ use crate::{
         CONFLICT_RESOLVED, MERGE_COMMIT_MESSAGE, SNAPSHOT_COMMIT_MESSAGE, SYNC_PENDING, SYNC_READY,
         SYNC_UNCHANGED,
     },
+    recovery::{CommitEvidence, Operation, Stage},
     state::Store,
     sync_commit::CommitNote,
 };
@@ -29,8 +30,48 @@ pub(crate) fn sync_node(
 ) -> Result<&'static str, String> {
     let root = validate(repo)?;
     idle(root)?;
+    let initial_head = head(root)?;
     let incoming = fetch_target(store, root, &repo.target)?;
     scope.check_incoming(&incoming)?;
+    if initial_head == incoming {
+        validate(repo)?;
+        idle(root)?;
+        // A snapshot tracks child HEADs, not uncommitted files inside children.
+        if git(
+            root,
+            "check unchanged worktree",
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ],
+        )?
+        .is_empty()
+        {
+            scope.check_snapshot()?;
+            if head(root)? != initial_head {
+                return Err("sync: HEAD changed".into());
+            }
+            return Ok(SYNC_UNCHANGED);
+        }
+    }
+    let mut operation = Operation {
+        target: repo.target.clone(),
+        module: None,
+        initial_head: initial_head.clone(),
+        current: initial_head,
+        incoming: incoming.clone(),
+        auto_push: repo.auto_push,
+        stage: Stage::Snapshot,
+        blocked: false,
+        snapshot: None,
+    };
+    hold(Some(Hold::Active {
+        operation: operation.clone(),
+    }))?;
 
     validate(repo)?;
     idle(root)?;
@@ -47,14 +88,22 @@ pub(crate) fn sync_node(
             "--",
         ],
     )? {
-        git(
-            root,
-            "commit snapshot",
-            &["commit", "-m", &note.message(SNAPSHOT_COMMIT_MESSAGE)],
-        )?;
+        let evidence = commit_evidence(store, root, note.message(SNAPSHOT_COMMIT_MESSAGE))?;
+        let message = evidence.message.clone();
+        operation.snapshot = Some(evidence);
+        hold(Some(Hold::Active {
+            operation: operation.clone(),
+        }))?;
+        git(root, "commit snapshot", &["commit", "-m", &message])?;
     }
     let current = head(root)?;
+    operation.current = current.clone();
+    operation.stage = Stage::Merge;
+    hold(Some(Hold::Active {
+        operation: operation.clone(),
+    }))?;
     if current == incoming {
+        hold(None)?;
         return Ok(SYNC_UNCHANGED);
     }
     if ancestor(root, &current, &incoming)? {
@@ -64,9 +113,10 @@ pub(crate) fn sync_node(
             return Err("fast-forward: HEAD changed".into());
         }
         let planned = scope.plan_commit(&incoming)?;
-        if !planned.is_empty() {
-            hold(Some(Hold::Integrating))?;
-        }
+        operation.stage = Stage::FastForward;
+        hold(Some(Hold::Active {
+            operation: operation.clone(),
+        }))?;
         git(
             root,
             "fast-forward",
@@ -80,19 +130,19 @@ pub(crate) fn sync_node(
                 &incoming,
             ],
         )?;
-        if !planned.is_empty() {
-            scope.apply(planned)?;
-            hold(None)?;
-        }
+        scope.apply(planned)?;
+        hold(None)?;
         return Ok(SYNC_READY);
     }
     if ancestor(root, &incoming, &current)? {
         scope.verify_outgoing(&current, &incoming)?;
-        push(repo, &current)?;
+        publish(repo, &current, &mut hold)?;
         return Ok(SYNC_READY);
     }
 
-    hold(Some(Hold::Integrating))?;
+    hold(Some(Hold::Active {
+        operation: operation.clone(),
+    }))?;
     validate(repo)?;
     idle(root)?;
     if head(root)? != current {
@@ -122,30 +172,72 @@ pub(crate) fn sync_node(
         if index.is_empty() {
             return Err(failed("merge", status));
         }
+        operation.stage = Stage::Conflict;
+        hold(Some(Hold::Active {
+            operation: operation.clone(),
+        }))?;
         resolve_conflicts(repo, root, &index, &current, &incoming)?;
     } else if !index.is_empty() {
         return Err("merge: unexpected unresolved index".into());
     }
     scope.apply(scope.plan_merge()?)?;
-    git(
-        root,
-        "commit merge",
-        &["commit", "-m", &note.message(MERGE_COMMIT_MESSAGE)],
-    )?;
+    let mut message = note.message(MERGE_COMMIT_MESSAGE);
+    if !resolved {
+        check_merge(root, &current, &incoming)?;
+        let evidence = commit_evidence(store, root, message)?;
+        message = evidence.message.clone();
+        operation.stage = Stage::CleanMerge(evidence);
+        hold(Some(Hold::Active { operation }))?;
+    }
+    git(root, "commit merge", &["commit", "-m", &message])?;
     let merged = head(root)?;
     scope.verify_outgoing(&merged, &incoming)?;
     if resolved && !repo.auto_push {
         hold(Some(Hold::Pending {
             commit: merged,
             module: None,
+            target: Some(repo.target.clone()),
         }))?;
         return Ok(SYNC_PENDING);
     }
-    push(repo, &merged)?;
-    hold(None)?;
+    publish(repo, &merged, &mut hold)?;
     Ok(if resolved {
         CONFLICT_RESOLVED
     } else {
         SYNC_READY
     })
+}
+
+fn commit_evidence(
+    store: &Store,
+    root: &std::path::Path,
+    message: String,
+) -> Result<CommitEvidence, String> {
+    let token_file = tempfile::NamedTempFile::new_in(store.root())
+        .map_err(|_| "cannot create recovery token")?;
+    let token = token_file
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid recovery token")?;
+    Ok(CommitEvidence {
+        tree: line(root, "recovery tree", &["write-tree"])?,
+        message: format!("{message}\nRecovery-Token: {token}"),
+    })
+}
+
+fn publish(
+    repo: &Repo,
+    commit: &str,
+    hold: &mut impl FnMut(Option<Hold>) -> Result<(), String>,
+) -> Result<(), String> {
+    match push(repo, commit) {
+        Ok(()) => hold(None),
+        Err(PushError::Transfer(error)) => {
+            // Integration is complete. Fail this cycle, but let the next one refetch.
+            hold(None)?;
+            Err(error)
+        }
+        Err(PushError::Preflight(error)) => Err(error),
+    }
 }

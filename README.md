@@ -19,6 +19,14 @@ Git Many Manager is a Rust CLI daemon that synchronizes multiple Git working tre
 - Spread out first runs, add jitter, back off after failures, and limit fetches per host to avoid bursts of requests.
 - Record operations in JSONL logs and rotate them by size. Optionally send Discord webhook notifications for sync failures, blocked syncs, pending approvals, and resolved conflicts.
 
+## Recovery
+
+Use `status --json` to inspect `state`, `pending_commit`, and `pending_module`. After an interrupted integration, `resume PATH` checks the recorded target, merge parents and current Git state: a verified aborted merge can resume, while a completed merge is held for review. Inspect the exact commit and module before `approve PATH`. Approval is recorded before push; if interrupted, retry `approve` to check the remote and finish without repeating an already completed push. A diverged remote requires manual investigation and reconciliation.
+
+Legacy interrupted or blocked states lack sufficient evidence and remain held even after a manual abort. An interrupted snapshot can resume only when its recorded tree and commit message, parent, target and clean worktree match; older snapshots without that evidence require manual inspection. Preserve the state file and inspect root and submodule HEADs, Git operations, and remote refs; do not clear a hold merely because no merge is in progress. Invalid state or a changed target also stops recovery. Approval fails closed if the fetch and push endpoints report different branch OIDs.
+
+Legacy pending records without a target remain visible but `approve` no longer infers the original target from the current registration. Stop all manager processes and preserve backups of the registry and state. Independently verify the original remote, branch, endpoint, module and exact commit against trusted historical evidence before any manual migration; current registration alone cannot prove the original target. There is no automatic migration command. If the original target cannot be established, keep the hold and handle the repository manually without clearing it or enabling automatic sync.
+
 ## Installation
 
 Prebuilt binaries are not distributed. Install Rust and Cargo, then build from source:

@@ -105,15 +105,30 @@ pub(crate) fn pin_endpoints(root: &Path, remote: &str) -> Result<String, String>
     )
 }
 
+pub(crate) enum PushError {
+    Preflight(String),
+    Transfer(String),
+}
+
+impl From<PushError> for String {
+    fn from(error: PushError) -> Self {
+        match error {
+            PushError::Preflight(message) | PushError::Transfer(message) => message,
+        }
+    }
+}
+
 /// 등록된 작업 트리의 현재 커밋을 지정된 업스트림에 푸시한다.
 ///
 /// # Errors
-/// 대상이나 Git 상태가 바뀌었거나 HEAD가 다르거나 푸시가 실패하면 오류를 반환한다.
-pub(crate) fn push(repo: &Repo, commit: &str) -> Result<(), String> {
-    let root = validate(repo)?;
-    idle(root)?;
-    if !oid(commit) || head(root)? != commit {
-        return Err("push: HEAD is not the expected commit".into());
+/// 대상과 HEAD 검증 오류를 Git 푸시 실행 오류와 구분하여 반환한다.
+pub(crate) fn push(repo: &Repo, commit: &str) -> Result<(), PushError> {
+    let root = validate(repo).map_err(PushError::Preflight)?;
+    idle(root).map_err(PushError::Preflight)?;
+    if !oid(commit) || head(root).map_err(PushError::Preflight)? != commit {
+        return Err(PushError::Preflight(
+            "push: HEAD is not the expected commit".into(),
+        ));
     }
     let refspec = format!("{commit}:{}", repo.target.upstream);
     // Git applies the configured mirror flag after parsing --no-mirror.
@@ -134,7 +149,8 @@ pub(crate) fn push(repo: &Repo, commit: &str) -> Result<(), String> {
             &repo.target.remote,
             &refspec,
         ],
-    )?;
+    )
+    .map_err(PushError::Transfer)?;
     Ok(())
 }
 

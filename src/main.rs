@@ -5,6 +5,7 @@ mod git;
 mod logger;
 mod module_urls;
 mod process;
+mod recovery;
 mod runtime;
 mod state;
 mod submodules;
@@ -131,10 +132,20 @@ struct Repo {
 enum Hold {
     Integrating,
     Blocked,
+    Active {
+        operation: recovery::Operation,
+    },
+    Approved {
+        commit: String,
+        module: Option<PathBuf>,
+        target: git::Target,
+    },
     Pending {
         commit: String,
         #[serde(default)]
         module: Option<PathBuf>,
+        #[serde(default)]
+        target: Option<git::Target>,
     },
 }
 
@@ -256,13 +267,7 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
             let repo = by_path(store, &path)?;
             let _guard = lock_repo(store, repo.id)?;
             let mut entry = store.entry(repo.id)?;
-            let Some(Hold::Pending { commit, module }) = &entry.hold else {
-                return Err("no commit is pending approval".into());
-            };
-            tree::approve(store, &repo, commit, module.as_deref())?;
-            entry.hold = None;
-            entry.last = Some("approved".into());
-            store.save_entry(repo.id, &entry)?;
+            tree::approve(store, &repo, &mut entry)?;
             log.info(format_args!("approved and pushed repo-{}", repo.id));
             log.output(format_args!("approved and pushed"));
         }
@@ -270,17 +275,9 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
             let repo = by_path(store, &path)?;
             let _guard = lock_repo(store, repo.id)?;
             let mut entry = store.entry(repo.id)?;
-            match entry.hold {
-                Some(Hold::Integrating | Hold::Blocked) => (),
-                Some(Hold::Pending { .. }) => return Err("use approve for a pending commit".into()),
-                None => return Err("repository is not blocked".into()),
-            }
-            tree::resumable(store, &repo)?;
-            entry.hold = None;
-            entry.last = None;
-            store.save_entry(repo.id, &entry)?;
-            log.info(format_args!("resumed repo-{}", repo.id));
-            log.output(format_args!("resumed"));
+            tree::resume(store, &repo, &mut entry)?;
+            log.info(format_args!("recovery checked repo-{}", repo.id));
+            log.output(format_args!("{}", state_name(&entry.hold)));
         }
         Action::Remove { path } => {
             let _registry = store.lock(REGISTRY_LOCK)?.ok_or("registry is busy")?;
@@ -315,7 +312,9 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
     for repo in store.registry()?.repos {
         let entry = store.entry(repo.id)?;
         let (pending, pending_module) = match &entry.hold {
-            Some(Hold::Pending { commit, module }) => (Some(commit), module.as_deref()),
+            Some(Hold::Pending { commit, module, .. } | Hold::Approved { commit, module, .. }) => {
+                (Some(commit), module.as_deref())
+            }
             _ => (None, None),
         };
         if json {

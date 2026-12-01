@@ -14,7 +14,7 @@ pub struct Target {
     root: PathBuf,
     branch: String,
     pub(crate) remote: String,
-    pub(super) upstream: String,
+    pub(crate) upstream: String,
     endpoints: String,
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn idle(root: &Path) -> Result<(), String> {
 }
 
 /// 문자열이 소문자 16진수로 된 전체 SHA-1 또는 SHA-256 객체 ID인지 확인한다.
-pub(super) fn oid(text: &str) -> bool {
+pub(crate) fn oid(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
         && text
             .bytes()

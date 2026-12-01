@@ -8,4 +8,4 @@ pub(crate) use command::{git, line, run};
 pub(crate) use remote::{endpoint, fetch, fetch_target, local_endpoint, pin_endpoints, push};
 pub(crate) use sync::sync_node;
 pub use worktree::{Target, inspect};
-pub(crate) use worktree::{ancestor, head, idle, validate};
+pub(crate) use worktree::{ancestor, head, idle, oid, validate};

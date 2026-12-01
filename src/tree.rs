@@ -1,4 +1,6 @@
+mod recovery;
 mod scope;
+pub(crate) use recovery::{approve, resume};
 
 pub(crate) use scope::Scope;
 
@@ -268,9 +270,14 @@ pub(crate) fn sync(
         };
         let outcome = git::sync_node(store, &child, &scope, note, |state| {
             hold(state.map(|state| match state {
-                Hold::Pending { commit, .. } => Hold::Pending {
+                Hold::Active { mut operation } => {
+                    operation.module = Some(module.path.clone());
+                    Hold::Active { operation }
+                }
+                Hold::Pending { commit, target, .. } => Hold::Pending {
                     commit,
                     module: Some(module.path.clone()),
+                    target,
                 },
                 other => other,
             }))
@@ -294,43 +301,4 @@ pub(crate) fn sync(
             outcome
         },
     )
-}
-
-/// 지정한 루트 또는 자식의 보류 커밋을 검증하고 원격에 푸시한다.
-///
-/// # Errors
-/// 등록 상태, HEAD 또는 발행 검증이 실패하거나 fetch·push가 실패하면 오류를 반환한다.
-pub(crate) fn approve(
-    store: &Store,
-    repo: &Repo,
-    commit: &str,
-    module: Option<&Path>,
-) -> Result<(), String> {
-    inventory(store, repo)?;
-    let prefix = module.unwrap_or(Path::new(""));
-    let scope = Scope {
-        store,
-        repo,
-        prefix,
-    };
-    let child;
-    let target = if let Some(path) = module {
-        child = node(
-            repo,
-            prefix,
-            repo.modules
-                .iter()
-                .find(|m| m.path == path)
-                .ok_or("pending submodule is not registered")?,
-        )?;
-        &child
-    } else {
-        repo
-    };
-    if git::head(&target.path)? != commit {
-        return Err("approval: HEAD is not the pending commit".into());
-    }
-    let upstream = git::fetch_target(store, &target.path, &target.target)?;
-    scope.verify_outgoing(commit, &upstream)?;
-    git::push(target, commit)
 }
