@@ -30,10 +30,17 @@ pub struct Registry {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(deserialize_with = "deserialize_hold")]
     pub hold: Option<Hold>,
     pub last: Option<String>,
     #[serde(default)]
     pub pending_event: Option<String>,
+}
+
+fn deserialize_hold<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Hold>, D::Error> {
+    Option::<Hold>::deserialize(deserializer)
 }
 
 impl Store {
@@ -172,12 +179,23 @@ impl Store {
 
     /// 같은 디렉터리에 저장한 임시 JSON 파일로 대상 파일을 교체하고 파일과 디렉터리를 디스크에 동기화한다.
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+        self.write_with(name, value, |_| Ok(()))
+    }
+
+    fn write_with<T: Serialize>(
+        &self,
+        name: &str,
+        value: &T,
+        mut checkpoint: impl FnMut(bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root).map_err(io_error)?;
         serde_json::to_writer_pretty(tmp.as_file_mut(), value).map_err(|e| e.to_string())?;
         tmp.write_all(b"\n").map_err(io_error)?;
         tmp.as_file().sync_all().map_err(io_error)?;
+        checkpoint(false)?;
         tmp.persist(self.root.join(name))
             .map_err(|e| io_error(e.error))?;
+        checkpoint(true)?;
         File::open(&self.root)
             .and_then(|dir| dir.sync_all())
             .map_err(io_error)
@@ -188,3 +206,7 @@ impl Store {
 fn io_error(error: io::Error) -> String {
     format!("state I/O: {error}")
 }
+
+#[cfg(test)]
+#[path = "state.spec.rs"]
+mod tests;
