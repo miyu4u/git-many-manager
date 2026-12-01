@@ -206,7 +206,10 @@ impl Fixture {
     }
 }
 
+mod recovery_extra;
 #[path = "submodules/sync.rs"]
 mod sync;
+mod sync_part2;
+mod sync_part3;
 #[path = "submodules/validation.rs"]
 mod validation;
