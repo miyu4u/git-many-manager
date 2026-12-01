@@ -26,6 +26,12 @@ fn target(repo: &Repo, module: Option<&Path>) -> Result<Repo, String> {
 /// 등록 대상, 작업 트리 또는 커밋이 저장된 증거와 일치하지 않으면 오류를 반환한다.
 pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<(), String> {
     let operation = match &entry.hold {
+        Some(Hold::Detach { module, .. }) => {
+            return Err(format!(
+                "retry recover-detached ROOT {} and review the token",
+                module.display()
+            ));
+        }
         Some(Hold::Active { operation }) => operation.clone(),
         Some(Hold::Integrating | Hold::Blocked) => {
             return Err(

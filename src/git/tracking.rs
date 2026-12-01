@@ -166,6 +166,21 @@ fn previous(root: &Path, destination: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// 원격 `upstream`의 fetch 매핑을 검증하고 로컬 tracking ref 이름을 반환한다.
+/// 매핑이 없거나 제외된 경우 `None`이며 어떤 참조도 갱신하지 않는다.
+///
+/// # Errors
+/// 매핑이 잘못되거나 모호하거나 기존 목적지 ref가 유효하지 않으면 실패한다.
+pub(crate) fn tracking_destination(
+    root: &Path,
+    remote: &str,
+    upstream: &str,
+) -> Result<Option<String>, String> {
+    Ok(Tracking::prepare(root, remote, upstream)?
+        .mapping
+        .map(|mapping| mapping.destination))
+}
+
 impl Tracking {
     /// `root`의 `remote` fetch 매핑과 `upstream` 목적지 값을 전송 전에 고정한다.
     /// 매핑이 없거나 negative로 제외되면 갱신하지 않는 상태를 반환한다.

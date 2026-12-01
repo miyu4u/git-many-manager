@@ -206,6 +206,7 @@ impl Fixture {
     }
 }
 
+mod detach;
 mod reconcile;
 mod recovery_extra;
 mod recovery_quality;

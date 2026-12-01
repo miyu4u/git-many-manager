@@ -33,6 +33,7 @@ pub(super) fn lock_repo(store: &Store, id: u64) -> Result<std::fs::File, String>
 /// 내부 복구 상태를 조회와 기록에 사용하는 고정 상태 이름으로 변환한다.
 pub(super) fn state_name(hold: &Option<Hold>) -> &'static str {
     match hold {
+        Some(Hold::Detach { .. }) => "recovering_detached",
         Some(Hold::Pending { .. } | Hold::Approved { .. }) => SYNC_PENDING,
         Some(Hold::Active { operation }) => {
             if operation.blocked {

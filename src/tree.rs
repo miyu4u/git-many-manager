@@ -1,5 +1,7 @@
+mod detach;
 mod reconcile;
 mod recovery;
+pub(crate) use detach::{Plan as DetachPlan, run as recover_detached};
 pub(crate) use reconcile::reconcile;
 mod scope;
 pub(crate) use recovery::{approve, resume};
@@ -166,6 +168,11 @@ fn inventory(store: &Store, repo: &Repo) -> Result<(), String> {
     if submodules::discover(&repo.path)? != repo.modules {
         return Err("submodule topology, checked-out branch or remote changed; review and re-register the root".into());
     }
+    inventory_manifests(store, repo)
+}
+
+/// 등록된 루트와 자식의 원격 URL 및 HEAD·인덱스·작업 트리 선언 파일을 대조한다.
+fn inventory_manifests(store: &Store, repo: &Repo) -> Result<(), String> {
     verify_urls(&repo.path, &repo.target, &repo.modules)?;
     for prefix in
         std::iter::once(Path::new("")).chain(repo.modules.iter().map(|m| m.path.as_path()))
