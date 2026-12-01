@@ -12,10 +12,10 @@ use crate::Repo;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     root: PathBuf,
-    branch: String,
+    pub(crate) branch: String,
     pub(crate) remote: String,
     pub(crate) upstream: String,
-    endpoints: String,
+    pub(crate) endpoints: String,
 }
 
 /// 브랜치의 업스트림 설정 필드에서 단일 값을 읽는다.

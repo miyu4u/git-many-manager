@@ -74,6 +74,18 @@ enum Action {
     Approve { path: PathBuf },
     /// Reintegrate a diverged pending commit without pushing; requires fresh approval.
     Reconcile { path: PathBuf },
+    /// Review a registered detached submodule before attaching it to origin's main.
+    /// No push or ancestor gitlink update occurs until a subsequent sync.
+    /// If held, preserve local changes, resolve the reported issue and review again.
+    RecoverDetached {
+        /// Registered root working tree.
+        path: PathBuf,
+        /// Registered submodule path relative to the root (e.g. mid/leaf).
+        module: PathBuf,
+        /// Apply the reviewed plan locally, only if its token still matches.
+        #[arg(long, value_name = "TOKEN")]
+        apply: Option<String>,
+    },
     /// Clear a blocked state after manually cleaning up the Git operation.
     Resume { path: PathBuf },
     /// Unregister a repository without changing its working tree.
@@ -92,6 +104,7 @@ impl Action {
             Self::Sync { .. } => "sync",
             Self::Approve { .. } => "approve",
             Self::Reconcile { .. } => "reconcile",
+            Self::RecoverDetached { .. } => "recover-detached",
             Self::Resume { .. } => "resume",
             Self::Remove { .. } => "remove",
             Self::Daemon => "daemon",
@@ -133,6 +146,10 @@ struct Repo {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Hold {
+    Detach {
+        module: PathBuf,
+        plan: Box<tree::DetachPlan>,
+    },
     Integrating,
     Blocked,
     Active {
@@ -282,6 +299,14 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
             log.info(format_args!("reconciled repo-{}", repo.id));
             log.output(format_args!("{}", state_name(&entry.hold)));
         }
+        Action::RecoverDetached {
+            path,
+            module,
+            apply,
+        } => {
+            let report = tree::recover_detached(store, &path, &module, apply.as_deref())?;
+            log.output(format_args!("{report}"));
+        }
         Action::Resume { path } => {
             let repo = by_path(store, &path)?;
             let _guard = lock_repo(store, repo.id)?;
@@ -323,6 +348,7 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
     for repo in store.registry()?.repos {
         let entry = store.entry(repo.id)?;
         let (pending, pending_module) = match &entry.hold {
+            Some(Hold::Detach { module, .. }) => (None, Some(module.as_path())),
             Some(Hold::Pending { commit, module, .. } | Hold::Approved { commit, module, .. }) => {
                 (Some(commit), module.as_deref())
             }

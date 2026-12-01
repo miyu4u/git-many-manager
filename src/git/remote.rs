@@ -13,6 +13,7 @@ use crate::{Repo, state::Store};
 #[path = "tracking.rs"]
 mod tracking;
 use tracking::Tracking;
+pub(crate) use tracking::tracking_destination;
 
 #[cfg(test)]
 #[path = "remote.spec.rs"]
