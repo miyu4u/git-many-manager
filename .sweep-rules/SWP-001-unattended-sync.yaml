@@ -1,0 +1,28 @@
+id: SWP-001
+name: unattended-sync
+avoid: 기본 동기화가 복구를 다음 명령 입력에 맡기는 흐름
+prefer: 등록된 upstream을 기준으로 복구를 재개하고 충돌 해결을 에이전트에 위임한 뒤 검증 결과를 게시한다.
+reason: 장기간 실행되는 데몬은 실패와 재시작 이후에도 동기화를 이어가야 한다.
+detectability: semantic
+detectors:
+  - type: semantic
+    role: confirm
+    instruction: 진입점에서 실패와 재시작을 거쳐 게시까지 자동으로 이어지는지 확인한다.
+cases:
+  - bad: 충돌 해결 커밋을 보존한 채 후속 명령을 기다린다.
+    good: 다음 스케줄에서 에이전트 결과를 검증하고 최신 upstream에 게시한다.
+    origin: user
+    source: README.md
+    hits: null
+negative_cases: []
+stats:
+  hits: null
+  cases: 1
+  false_positives: null
+  sweeps: 0
+  last_seen: null
+evidence:
+  scope: git-many-manager의 CLI, 데몬, 복구 구현, 문서 및 테스트
+  completeness: seed
+promotion:
+  status: unassessed
