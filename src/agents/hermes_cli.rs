@@ -16,9 +16,7 @@ pub struct HermesAgentCLI {
 impl HermesAgentCLI {
     /// 실행할 Hermes 바이너리 경로 또는 명령 이름으로 전송기를 만든다.
     pub fn new(executable: PathBuf) -> Self {
-        Self {
-            executable: executable.into(),
-        }
+        Self { executable }
     }
     /// 상대 경로와 중복을 검사하고 요청 파일을 임시 작업 공간에 기록한다.
     fn stage_files(&self, workspace: &Path, files: &[ConflictFile]) -> Result<(), String> {
