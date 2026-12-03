@@ -55,8 +55,6 @@ pub(super) fn state_name(hold: &Option<Hold>) -> &'static str {
 /// 잠금, 등록 조회, Git 작업 또는 상태 저장에 실패하면 오류를 반환한다.
 /// 웹훅 전송 실패 자체는 로그에 기록하고 대기 이벤트를 보존한다.
 pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'static str, String> {
-    let log = store.logger();
-    log.info(format_args!("repo-{id}: sync started"));
     let _guard = lock_repo(store, id)?;
     let repo = store
         .registry()?
@@ -64,6 +62,20 @@ pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'sta
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("repository was removed")?;
+    sync_locked(store, repo, trigger, false)
+}
+
+/// 저장소 잠금을 이미 보유한 호출자의 동기화 사이클을 실행한다.
+pub(crate) fn sync_locked(
+    store: &Store,
+    mut repo: Repo,
+    trigger: Trigger,
+    publish_this_cycle: bool,
+) -> Result<&'static str, String> {
+    let id = repo.id;
+    let log = store.logger();
+    log.info(format_args!("repo-{id}: sync started"));
+    repo.auto_push |= publish_this_cycle;
     let mut entry = store.entry(id)?;
     if entry.hold.is_some() {
         let target = prepare_delivery(store, &repo, &mut entry, None);
@@ -75,12 +87,27 @@ pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'sta
     let prior = entry.last.clone();
     let note = CommitNote::new(trigger, &repo, store.scheduler_config());
     let mut state_write_failed = false;
-    let result = tree::sync(store, &repo, &note, |hold| {
-        entry.hold = hold;
-        let saved = store.save_entry(id, &entry);
-        state_write_failed |= saved.is_err();
-        saved
-    });
+    let mut attempt = 0;
+    let result = loop {
+        let result = tree::sync(store, &repo, &note, |hold| {
+            entry.hold = hold;
+            let saved = store.save_entry(id, &entry);
+            state_write_failed |= saved.is_err();
+            saved
+        });
+        if !publish_this_cycle
+            || state_write_failed
+            || entry.hold.is_some()
+            || attempt >= 2
+            || !result.as_ref().is_err_and(|error| error.contains("push:"))
+        {
+            break result;
+        }
+        attempt += 1;
+        log.info(format_args!(
+            "repo-{id}: refreshing refs after unsuccessful push ({attempt}/2)"
+        ));
+    };
     // A failed atomic replacement may already have reached disk. Never overwrite
     // that uncertain state with a later error/status update.
     if state_write_failed {

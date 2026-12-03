@@ -28,7 +28,7 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
     let operation = match &entry.hold {
         Some(Hold::Detach { module, .. }) => {
             return Err(format!(
-                "retry recover-detached ROOT {} and review the token",
+                "continue with recover-detached ROOT {}",
                 module.display()
             ));
         }

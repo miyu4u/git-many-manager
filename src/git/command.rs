@@ -29,6 +29,7 @@ pub(crate) fn run(cwd: &Path, phase: &str, args: &[&str]) -> Result<(ExitStatus,
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", ":")
         .env("GIT_ASKPASS", "/usr/bin/false")
         .env("SSH_ASKPASS", "/usr/bin/false")
         .env("SSH_ASKPASS_REQUIRE", "never")

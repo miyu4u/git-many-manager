@@ -13,6 +13,9 @@ use super::{
 use crate::{Repo, agents, config::AGENT_TIMEOUT};
 
 #[cfg(test)]
+#[path = "conflict_rebase.spec.rs"]
+mod rebase_tests;
+#[cfg(test)]
 #[path = "conflict.spec.rs"]
 mod tests;
 
@@ -200,6 +203,32 @@ pub(super) fn resolve_conflicts(
     current: &str,
     incoming: &str,
 ) -> Result<(), String> {
+    resolve_with_verify(repo, root, index, || {
+        validate(repo)?;
+        check_merge(root, current, incoming)
+    })
+}
+
+/// Rebase ownership is established by the caller; detached HEAD must not be
+/// validated using the merge-specific registered-branch checks.
+pub(crate) fn resolve_rebase_conflicts(
+    repo: &Repo,
+    root: &Path,
+    index: &[u8],
+    _current: &str,
+    _incoming: &str,
+    verify: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    verify()?;
+    resolve_with_verify(repo, root, index, verify)
+}
+
+fn resolve_with_verify(
+    repo: &Repo,
+    root: &Path,
+    index: &[u8],
+    verify: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let kind = repo
         .agent
         .as_deref()
@@ -248,8 +277,7 @@ pub(super) fn resolve_conflicts(
         }
         replacements.push(bytes);
     }
-    validate(repo)?;
-    check_merge(root, current, incoming)?;
+    verify()?;
     if unmerged(root)? != index || staged(root)? != before {
         return Err("resolve: Git index changed during agent run".into());
     }

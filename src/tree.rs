@@ -1,7 +1,7 @@
 mod detach;
 mod reconcile;
 mod recovery;
-pub(crate) use detach::{Plan as DetachPlan, run as recover_detached};
+pub(crate) use detach::{Plan as DetachPlan, recover_and_publish};
 pub(crate) use reconcile::reconcile;
 mod scope;
 pub(crate) use recovery::{approve, resume};
@@ -173,6 +173,14 @@ fn inventory(store: &Store, repo: &Repo) -> Result<(), String> {
 
 /// 등록된 루트와 자식의 원격 URL 및 HEAD·인덱스·작업 트리 선언 파일을 대조한다.
 fn inventory_manifests(store: &Store, repo: &Repo) -> Result<(), String> {
+    inventory_for_operation(store, repo, None)
+}
+
+fn inventory_for_operation(
+    store: &Store,
+    repo: &Repo,
+    running_module: Option<&Path>,
+) -> Result<(), String> {
     verify_urls(&repo.path, &repo.target, &repo.modules)?;
     for prefix in
         std::iter::once(Path::new("")).chain(repo.modules.iter().map(|m| m.path.as_path()))
@@ -183,7 +191,9 @@ fn inventory_manifests(store: &Store, repo: &Repo) -> Result<(), String> {
             prefix,
         };
         let root = scope.root();
-        git::idle(&root)?;
+        if running_module != Some(prefix) {
+            git::idle(&root)?;
+        }
         scope.check_schema(&schema(&root, "HEAD")?)?;
         scope.check_schema(&index_schema(&root)?)?;
         if !git::git(
