@@ -7,6 +7,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod reconcile;
+#[cfg(feature = "test-fault-injection")]
+mod reconcile_faults;
 mod recovery;
 mod recovery_extra;
 mod recovery_part2;

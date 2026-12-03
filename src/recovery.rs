@@ -10,6 +10,7 @@ pub(crate) enum Stage {
     CleanMerge(CommitEvidence),
     Conflict,
     FastForward,
+    Reconcile,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
