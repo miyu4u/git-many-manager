@@ -2,36 +2,7 @@ use super::*;
 
 #[test]
 fn leaf_clean_merge_recovers_then_sync_publishes_child_and_parent_gitlinks() {
-    use std::os::unix::process::ExitStatusExt;
-
-    let f = Fixture::new();
-    let mut args = f.add_args().to_vec();
-    args.extend(["--auto-push", "false"]);
-    checked(f.cli(&args), &args);
-    let peer = f.tmp.path().join("clean-merge-peer");
-    clone_into(&f.leaf_remote, &peer);
-    fs::write(peer.join("remote-only"), "remote\n").unwrap();
-    git(&peer, &["add", "remote-only"]);
-    git(&peer, &["commit", "-m", "remote edit"]);
-    git(&peer, &["push"]);
-    let before = f.remote_tips();
-    fs::write(f.leaf.join("base"), "local edit\n").unwrap();
-    let hooks = PathBuf::from(git(&f.leaf, &["rev-parse", "--absolute-git-dir"])).join("hooks");
-    fs::create_dir_all(&hooks).unwrap();
-    let hook = hooks.join("post-commit");
-    fs::write(
-        &hook,
-        "#!/bin/sh\nif git rev-parse -q --verify HEAD^2 >/dev/null; then kill -KILL $(ps -o ppid= -p $PPID); fi\n",
-    )
-    .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(
-        f.cli(&["sync", path_str(&f.root)]).status.signal(),
-        Some(libc::SIGKILL)
-    );
-    let merged = tip(&f.leaf, "HEAD");
-    assert_eq!(tip(&f.leaf, "HEAD^2"), before[2]);
-    fs::remove_file(hook).unwrap();
+    let (f, before, merged) = super::recovery_quality::interrupted_clean_merge();
 
     let args = ["resume", path_str(&f.root)];
     checked(f.cli(&args), &args);
