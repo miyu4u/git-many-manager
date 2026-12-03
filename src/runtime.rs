@@ -1,3 +1,4 @@
+pub(crate) mod shutdown;
 mod timing;
 
 use crate::{
@@ -186,13 +187,14 @@ pub(super) fn run(store: &Store) -> Result<(), String> {
     log.info(format_args!("daemon started"));
     let mut active = HashMap::<u64, Worker>::new();
     let result = schedule(store, &mut active);
+    shutdown::begin();
     for (id, job) in active {
         if job.handle.join().is_err() {
             log.error(format_args!("repo-{id}: worker panicked"));
         }
     }
     log.info(format_args!("daemon stopped"));
-    result
+    result.and_then(|()| shutdown::check())
 }
 
 struct Worker {

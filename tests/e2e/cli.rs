@@ -14,6 +14,7 @@ mod recovery;
 mod recovery_extra;
 mod recovery_part2;
 mod registration;
+mod shutdown;
 mod status;
 mod sync;
 mod webhook;

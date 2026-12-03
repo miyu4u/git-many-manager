@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 /// # Errors
 /// 프로세스 실행·대기·출력 읽기가 실패하거나 `timeout`을 넘기면 오류를 반환한다.
 pub fn capture(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, Vec<u8>), String> {
+    crate::runtime::shutdown::check()?;
     let mut stdout = tempfile::tempfile().map_err(|_| "cannot create subprocess stdout file")?;
     let writer = stdout
         .try_clone()
@@ -26,6 +27,9 @@ pub fn capture(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, 
     let start = Instant::now();
     let mut child = command.spawn().map_err(|_| "cannot start subprocess")?;
     let status = loop {
+        if let Err(reason) = crate::runtime::shutdown::check() {
+            return Err(stop(&mut child, &reason));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
