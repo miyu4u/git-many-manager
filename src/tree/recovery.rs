@@ -82,6 +82,46 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
         return Err("recovery: recorded clean merge parents did not diverge".into());
     }
     let head = git::head(&target.path)?;
+    if matches!(operation.stage, Stage::Reconcile) {
+        if operation.initial_head != operation.current
+            || git::ancestor(&target.path, &operation.current, &operation.incoming)?
+            || git::ancestor(&target.path, &operation.incoming, &operation.current)?
+        {
+            return Err(
+                "recovery: invalid reconcile parents; preserve the hold and inspect manually"
+                    .into(),
+            );
+        }
+        if head != operation.current {
+            let parents = git::line(
+                &target.path,
+                "reconcile parents",
+                &["rev-list", "--parents", "-n", "1", &head],
+            )?;
+            if parents != format!("{head} {} {}", operation.current, operation.incoming) {
+                return Err("recovery: HEAD does not match recorded reconcile parents; preserve the hold and inspect manually".into());
+            }
+        }
+        let scope = Scope {
+            store,
+            repo,
+            prefix: module.unwrap_or(Path::new("")),
+        };
+        scope.verify_outgoing(&head, &operation.incoming)?;
+        git::validate(&target)?;
+        git::idle(&target.path)?;
+        super::reconcile::clean(&target.path)?;
+        if git::head(&target.path)? != head {
+            return Err("recovery: HEAD changed while verifying reconciliation".into());
+        }
+        entry.hold = Some(Hold::Pending {
+            commit: head,
+            module: operation.module,
+            target: Some(operation.target),
+        });
+        entry.last = None;
+        return store.save_entry(repo.id, entry);
+    }
     let proven_snapshot = if matches!(operation.stage, Stage::Snapshot) && head != operation.current
     {
         let evidence = operation

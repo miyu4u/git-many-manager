@@ -206,6 +206,7 @@ impl Fixture {
     }
 }
 
+mod reconcile;
 mod recovery_extra;
 #[path = "submodules/sync.rs"]
 mod sync;

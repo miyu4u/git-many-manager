@@ -1,4 +1,6 @@
+mod reconcile;
 mod recovery;
+pub(crate) use reconcile::reconcile;
 mod scope;
 pub(crate) use recovery::{approve, resume};
 

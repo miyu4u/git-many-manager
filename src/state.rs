@@ -43,6 +43,7 @@ fn fault(entry: &Entry, point: &str) -> Result<(), String> {
             crate::recovery::Stage::CleanMerge(_) => "clean_merge",
             crate::recovery::Stage::Conflict => "conflict",
             crate::recovery::Stage::FastForward => "fast_forward",
+            crate::recovery::Stage::Reconcile => "reconcile",
         },
         None => "clear",
         _ => return Ok(()),

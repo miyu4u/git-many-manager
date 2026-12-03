@@ -72,6 +72,8 @@ enum Action {
     Sync { path: PathBuf },
     /// Push the exact resolved commit awaiting approval.
     Approve { path: PathBuf },
+    /// Reintegrate a diverged pending commit without pushing; requires fresh approval.
+    Reconcile { path: PathBuf },
     /// Clear a blocked state after manually cleaning up the Git operation.
     Resume { path: PathBuf },
     /// Unregister a repository without changing its working tree.
@@ -89,6 +91,7 @@ impl Action {
             Self::Status { .. } => "status",
             Self::Sync { .. } => "sync",
             Self::Approve { .. } => "approve",
+            Self::Reconcile { .. } => "reconcile",
             Self::Resume { .. } => "resume",
             Self::Remove { .. } => "remove",
             Self::Daemon => "daemon",
@@ -271,6 +274,14 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
             log.info(format_args!("approved and pushed repo-{}", repo.id));
             log.output(format_args!("approved and pushed"));
         }
+        Action::Reconcile { path } => {
+            let repo = by_path(store, &path)?;
+            let _guard = lock_repo(store, repo.id)?;
+            let mut entry = store.entry(repo.id)?;
+            tree::reconcile(store, &repo, &mut entry)?;
+            log.info(format_args!("reconciled repo-{}", repo.id));
+            log.output(format_args!("{}", state_name(&entry.hold)));
+        }
         Action::Resume { path } => {
             let repo = by_path(store, &path)?;
             let _guard = lock_repo(store, repo.id)?;
@@ -314,6 +325,11 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
         let (pending, pending_module) = match &entry.hold {
             Some(Hold::Pending { commit, module, .. } | Hold::Approved { commit, module, .. }) => {
                 (Some(commit), module.as_deref())
+            }
+            Some(Hold::Active { operation })
+                if matches!(operation.stage, recovery::Stage::Reconcile) =>
+            {
+                (Some(&operation.current), operation.module.as_deref())
             }
             _ => (None, None),
         };
