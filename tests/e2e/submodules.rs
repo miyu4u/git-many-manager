@@ -208,6 +208,7 @@ impl Fixture {
 
 mod reconcile;
 mod recovery_extra;
+mod recovery_quality;
 #[path = "submodules/sync.rs"]
 mod sync;
 mod sync_part2;
