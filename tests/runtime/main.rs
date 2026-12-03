@@ -12,9 +12,7 @@ use std::{fs, process::Stdio};
 #[test]
 fn help_does_not_create_state() {
     let f = Fixture::new();
-    for command in [
-        "", "add", "status", "sync", "approve", "resume", "remove", "daemon", "run",
-    ] {
+    for command in ["", "add", "status", "sync", "remove", "daemon", "run"] {
         let mut args = vec!["--help"];
         if !command.is_empty() {
             args.insert(0, command);

@@ -22,7 +22,6 @@ pub(crate) struct Operation {
     pub initial_head: String,
     pub current: String,
     pub incoming: String,
-    pub auto_push: bool,
     pub stage: Stage,
     pub blocked: bool,
     #[serde(default)]

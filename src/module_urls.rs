@@ -7,7 +7,7 @@ use std::{borrow::Cow, net::Ipv6Addr, path::Path, str};
 /// 커밋된 선언과 재작성 규칙으로 계산한 주소가 자식의 fetch 주소와 같은지 확인한다.
 ///
 /// # Errors
-/// 설정이나 주소가 안전하지 않거나 실제 주소가 선언과 다르면 오류를 반환한다.
+/// 설정이나 주소 형식이 유효하지 않거나 실제 주소가 선언과 다르면 오류를 반환한다.
 pub(crate) fn verify(
     parent: &Path,
     parent_remote: &str,

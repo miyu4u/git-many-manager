@@ -17,7 +17,7 @@ fn add_add_conflict(path: &str) {
     );
 }
 
-// 중복 단계와 지원하지 않는 파일 또는 안전하지 않은 경로를 거부하는지 확인한다.
+// 중복 단계와 지원하지 않는 파일 또는 유효하지 않은 경로를 거부하는지 확인한다.
 #[test_case("100644", "file.txt", "2", "resolve: duplicate unmerged stage"; "같은 파일의 단계가 중복된 인덱스를 거부한다")]
 #[test_case("120000", "file.txt", "3", "resolve: only regular text-file conflicts are supported"; "심볼릭 링크의 충돌을 일반 텍스트 파일로 처리하지 않는다")]
 #[test_case("100644", "../file.txt", "3", "resolve: unsafe conflict path"; "작업 트리 밖을 가리키는 충돌 경로를 거부한다")]

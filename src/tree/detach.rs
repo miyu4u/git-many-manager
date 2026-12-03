@@ -1,10 +1,10 @@
 mod automation;
 mod inspect;
 mod transition;
+mod unattended;
+pub(crate) use unattended::repair as repair_detached;
 
-pub(crate) use automation::run as recover_and_publish;
-
-use super::{Scope, inventory_for_operation, parent, schema};
+use super::{Scope, manifest_inventory, parent, schema};
 use crate::{
     Hold, Repo, git,
     state::{Entry, Store},
@@ -24,7 +24,7 @@ struct Context {
     tracking: String,
 }
 
-/// 승인 시점의 입력을 보존한다. 결과 OID만 같아서는 중단된 복구로 인정하지 않는다.
+/// 브랜치 전환 전에 입력과 전환 대상 OID를 함께 저장한다.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Plan {
     context: Context,
@@ -32,14 +32,14 @@ pub(crate) struct Plan {
     result: String,
 }
 
-/// 경계가 있는 JSON 직렬화의 Git blob ID를 계산한다. 객체나 참조는 쓰지 않는다.
+/// JSON으로 직렬화한 등록 입력의 Git blob ID를 계산한다.
 fn digest(root: &Path, value: impl Serialize) -> Result<String, String> {
     let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     serde_json::to_writer(file.as_file_mut(), &value).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
     git::line(
         root,
-        "registration digest",
+        "recovery identity",
         &[
             "hash-object",
             "--no-filters",
@@ -84,12 +84,12 @@ fn check_inventory(
         None => &actual.endpoint == endpoint,
     };
     if !matches || !git::oid(endpoint) {
-        return Err("selected branch, upstream or pinned origin endpoints changed".into());
+        return Err("branch, upstream or origin endpoints differ from the registration".into());
     }
     if repo.modules.iter().any(|m| {
         m.path != registered.path && registered.path.starts_with(&m.path) && m.target.is_none()
     }) {
-        return Err("detached ancestor in registered topology".into());
+        return Err("an ancestor is also detached".into());
     }
     // inventory는 선택한 한 항목 외에는 기존 등록 정보와 완전히 일치해야 통과한다.
     if discovered.len() != repo.modules.len()
@@ -101,7 +101,7 @@ fn check_inventory(
     {
         return Err("another registered submodule changed; inspect the registration".into());
     }
-    inventory_for_operation(store, repo, rebasing.then_some(registered.path.as_path()))?;
+    manifest_inventory(store, repo, rebasing.then_some(registered.path.as_path()))?;
     Ok(actual.target.clone())
 }
 
@@ -111,7 +111,7 @@ fn checkout_tree(scope: &Scope<'_>, revision: &str) -> Result<(), String> {
     scope.check_schema(&schema(&root, revision)?)?;
     let links = submodules::tree_links(&root, revision)?;
     if links != submodules::index_links(&root)? {
-        return Err("checkout would change nested gitlinks".into());
+        return Err("candidate checkout changes nested gitlinks".into());
     }
     Ok(())
 }
@@ -120,19 +120,19 @@ fn relation<'a>(
     root: &Path,
     head: &'a str,
     remote: &'a str,
-) -> Result<(&'static str, &'a str), String> {
+) -> Result<(&'static str, Option<&'a str>), String> {
     Ok(if head == remote {
-        ("equal", head)
+        ("equal", Some(head))
     } else if git::ancestor(root, remote, head)? {
-        ("ahead", head)
+        ("ahead", Some(head))
     } else if git::ancestor(root, head, remote)? {
-        ("behind", remote)
+        ("behind", Some(remote))
     } else {
-        ("diverged", head)
+        ("diverged", None)
     })
 }
 
-/// 검증한 입력에 따라 `main`을 연결하고 복구 상태를 저장한다.
+/// 기록된 입력을 대조하고 로컬 추적 브랜치에 연결한다.
 fn recover(
     store: &Store,
     repo: &mut Repo,
@@ -143,9 +143,7 @@ fn recover(
         None => None,
         Some(Hold::Detach { module: held, plan }) if held == module => Some(plan.as_ref()),
         _ => {
-            return Err(
-                "existing recovery hold; inspect status --json and resolve it first".into(),
-            );
+            return Err("another recorded operation is in progress".into());
         }
     };
     let slot = repo
@@ -161,14 +159,12 @@ fn recover(
     // 완료된 등록은 실제 브랜치·업스트림·양방향 주소만 확인한다. fetch나 ref 갱신은 없다.
     let protected = inspect::direct_ref(&root, &guard)?;
     if protected.is_some() && protected.as_ref() != saved.map(|p| &p.start.head) {
-        return Err(format!("unrecognized recovery ref {guard}"));
+        return Err(format!("recorded recovery ref differs: {guard}"));
     }
     if registered && actual.is_some() && saved.is_none() {
         inspect::available(&root, true)?;
         if git::tracking_destination(&root, "origin", MAIN)?.is_none() {
-            return Err(
-                "origin no longer maps main; restore the registered fetch configuration".into(),
-            );
+            return Err("origin fetch configuration has no main mapping".into());
         }
         return Ok(format!(
             "path: {}\nalready registered: main tracks origin/main",
@@ -176,7 +172,7 @@ fn recover(
         ));
     }
     if actual.is_some() && saved.is_none() {
-        return Err("unexpected attached main without a recorded recovery state".into());
+        return Err("attached main has no matching recovery record".into());
     }
     let parents = Parents::read(repo, module)?;
     let work = inspect::work(&root)?;
@@ -192,9 +188,9 @@ fn recover(
     let upstream = inspect::remote_main(store, &root)
         .map_err(|e| format!("{evidence}\nverified origin/main: unavailable\n{e}"))?;
     let tracking = git::tracking_destination(&root, "origin", MAIN)?
-        .ok_or("origin fetch refspec does not map main")?;
+        .ok_or("origin fetch refspec does not map main; review tracking configuration")?;
     if tracking.starts_with("refs/git-many-manager/") {
-        return Err("origin/main maps into the recovery refs".into());
+        return Err("origin/main maps into recovery refs".into());
     }
     // 등록 저장 직후 중단되어도 같은 계획을 검증할 수 있게 선택한 자식의 표현만 정규화한다.
     let mut identity = repo.clone();
@@ -216,7 +212,7 @@ fn recover(
     });
     if (actual.is_some() || protected.is_some()) && resumable.is_none() {
         return Err(format!(
-            "{evidence}\nattached state differs from the recorded recovery state"
+            "{evidence}\nattached state differs from the recovery record"
         ));
     }
     let start = resumable.map_or(&local, |p| &p.start);
@@ -226,21 +222,33 @@ fn recover(
         start.head, context.upstream
     );
     let prepare = || -> Result<&str, String> {
-        if !work.is_empty() {
-            return Err("worktree changed before branch attachment".into());
-        }
         git::idle(&root)?;
         inspect::available(&root, actual.is_some())?;
         if context.parents.head != context.parents.index {
-            return Err("parent has a staged gitlink change before recovery".into());
+            return Err("the parent index records a different gitlink".into());
+        }
+        let result = resumable.map_or_else(
+            || {
+                if work.is_empty() {
+                    result.unwrap_or(&start.head)
+                } else {
+                    &start.head
+                }
+            },
+            |plan| &plan.result,
+        );
+        if !work.is_empty() && !attaches_in_place(start, result) {
+            return Err("the checkout contains changes and the transition would move HEAD".into());
         }
         if !git::ancestor(&root, &context.parents.head, result)? {
-            return Err("result does not include parent gitlink history".into());
+            return Err("the candidate tip does not contain the parent gitlink history".into());
         }
         if let Some(main) = &start.main
             && !git::ancestor(&root, main, result)?
         {
-            return Err(format!("result does not include local main {main}"));
+            return Err(format!(
+                "the candidate tip does not contain local main {main}"
+            ));
         }
         let scope = Scope {
             store,
@@ -261,6 +269,7 @@ fn recover(
         result,
         context,
     };
+    // 원격 객체를 tracking ref로 반영하기 전 등록 정보와 기록한 OID를 다시 대조한다.
     if check_inventory(store, repo, slot, false)? != actual
         || Parents::read(repo, module)? != plan.context.parents
         || Local::read(&root)? != local
@@ -268,7 +277,7 @@ fn recover(
         || git::tracking_destination(&root, "origin", MAIN)?.as_ref()
             != Some(&plan.context.tracking)
     {
-        return Err("recovery inputs changed before apply".into());
+        return Err("recovery inputs changed before checkout".into());
     }
     if resumable.is_none() {
         entry.hold = Some(Hold::Detach {
@@ -280,7 +289,7 @@ fn recover(
     if inspect::direct_ref(&root, &plan.context.tracking)?.as_ref() != Some(&plan.context.upstream)
         && git::fetch(store, &root, "origin", MAIN)? != plan.context.upstream
     {
-        return Err("remote main changed before apply".into());
+        return Err("remote main changed before checkout".into());
     }
     transition::apply(&root, &guard, &plan, actual.is_some())?;
     let attached =
@@ -296,7 +305,7 @@ fn recover(
             &["rev-parse", "--symbolic-full-name", "main@{upstream}"],
         )? != plan.context.tracking
     {
-        return Err("recovery evidence changed after checkout".into());
+        return Err("checkout differs from the recorded transition".into());
     }
     transition::release(&root, &guard, &plan)?;
     repo.modules[slot].target = Some(attached);
@@ -305,4 +314,9 @@ fn recover(
         "{report}\nrecovered: main at {} tracks origin/main (not pushed)",
         plan.result
     ))
+}
+
+/// 이동 없이 브랜치 이름만 연결하는 전환인지 확인한다.
+fn attaches_in_place(start: &Local, result: &str) -> bool {
+    start.head == result && start.main.as_deref().is_none_or(|main| main == result)
 }

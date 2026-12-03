@@ -19,7 +19,7 @@ pub struct Module {
 /// 초기화된 서브모듈을 재귀적으로 탐색해 자식 우선 순서로 반환한다.
 ///
 /// # Errors
-/// 경로, Git 상태 또는 토폴로지가 안전하지 않거나 탐색 제한을 넘으면 오류를 반환한다.
+/// 경로, Git 상태 또는 토폴로지가 유효하지 않거나 탐색 제한을 넘으면 오류를 반환한다.
 pub fn discover(root: &Path) -> Result<Vec<Module>, String> {
     let root = root
         .canonicalize()
@@ -67,7 +67,7 @@ enum Listing {
     Tree,
 }
 
-/// Git의 NUL 구분 목록에서 안전하고 중복되지 않은 gitlink를 파싱한다.
+/// Git의 NUL 구분 목록에서 유효하고 중복되지 않은 gitlink를 파싱한다.
 fn parse_links(output: &[u8], listing: Listing) -> Result<BTreeMap<PathBuf, String>, String> {
     let phase = match listing {
         Listing::Index => "submodule index",

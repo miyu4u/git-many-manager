@@ -36,7 +36,7 @@ fn snapshot_includes_untracked_file_hidden_by_status_config() {
 fn snapshot_recovery_rejects_missing_or_mismatched_evidence_and_dirty_tree() {
     for change in ["missing", "tree", "message", "head", "worktree"] {
         let f = Fixture::new();
-        f.add(&["--auto-push", "false"]);
+        f.add(&[]);
         let remote = git(&f.remote, &["rev-parse", "main"]);
         fs::write(f.local.join("shared"), "snapshot\n").unwrap();
         let hook = f.local.join(".git/hooks/post-commit");
@@ -72,7 +72,7 @@ fn snapshot_recovery_rejects_missing_or_mismatched_evidence_and_dirty_tree() {
         let before = fs::read(&file).unwrap();
         let head = git(&f.local, &["rev-parse", "HEAD"]);
         assert!(
-            !f.output(&["resume", f.local.to_str().unwrap()])
+            !f.output(&["sync", f.local.to_str().unwrap()])
                 .status
                 .success(),
             "{change}"
@@ -96,14 +96,7 @@ fn active_stage_replacement_failures_preserve_prior_or_next_state() {
         for point in ["before", "after"] {
             let f = Fixture::new();
             let agent = f.script();
-            f.add(&[
-                "--agent",
-                "omp",
-                "--agent-bin",
-                agent.to_str().unwrap(),
-                "--auto-push",
-                "false",
-            ]);
+            f.add(&["--agent", "omp", "--agent-bin", agent.to_str().unwrap()]);
             let initial = git(&f.local, &["rev-parse", "HEAD"]);
             if phase == "conflict" || phase == "fast_forward" {
                 f.upstream_change("shared", "remote\n");
@@ -169,7 +162,7 @@ fn active_stage_replacement_failures_preserve_prior_or_next_state() {
 #[test]
 fn fast_forward_rejects_unrelated_incoming_evidence() {
     let f = Fixture::new();
-    f.add(&["--auto-push", "false"]);
+    f.add(&[]);
     let initial = git(&f.local, &["rev-parse", "HEAD"]);
     git(&f.local, &["commit", "--allow-empty", "-m", "local"]);
     let current = git(&f.local, &["rev-parse", "HEAD"]);
@@ -189,7 +182,7 @@ fn fast_forward_rejects_unrelated_incoming_evidence() {
     fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
     let before = fs::read(&file).unwrap();
     assert!(
-        !f.output(&["resume", f.local.to_str().unwrap()])
+        !f.output(&["sync", f.local.to_str().unwrap()])
             .status
             .success()
     );
@@ -202,7 +195,7 @@ fn fast_forward_rejects_unrelated_incoming_evidence() {
 fn killed_after_snapshot_commit_can_resume_with_proven_snapshot() {
     use std::os::unix::process::ExitStatusExt;
     let f = Fixture::new();
-    f.add(&["--auto-push", "false"]);
+    f.add(&[]);
     let remote = git(&f.remote, &["rev-parse", "main"]);
     fs::write(f.local.join("shared"), "snapshot only\n").unwrap();
     let hook = f.local.join(".git/hooks/post-commit");
@@ -217,9 +210,7 @@ fn killed_after_snapshot_commit_can_resume_with_proven_snapshot() {
     assert_eq!(saved["hold"]["operation"]["stage"], "snapshot");
     assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
     fs::remove_file(hook).unwrap();
-    f.ok(&["resume", path]);
+    f.ok(&["sync", path]);
     assert_eq!(git(&f.local, &["rev-parse", "HEAD"]), snapshot);
-    assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
-    f.sync();
     assert_eq!(git(&f.remote, &["rev-parse", "main"]), snapshot);
 }

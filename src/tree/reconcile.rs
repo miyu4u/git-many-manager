@@ -8,7 +8,7 @@ use crate::{
 };
 use std::path::Path;
 
-/// 등록 루트 잠금 아래 정확한 보류 커밋을 재통합하고 결과를 다시 승인 대기시킨다.
+/// 등록 루트 잠금 아래 기록된 커밋을 재통합하고 새 게시 대상을 저장한다.
 ///
 /// # Errors
 /// 대상·HEAD·작업 트리 검증, 원격 조회, 병합 또는 내구성 있는 상태 기록이 실패하면
@@ -20,7 +20,7 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
             module,
             target,
         }) => (commit.clone(), module.clone(), target.clone()),
-        Some(Hold::Approved {
+        Some(Hold::Publishing {
             commit,
             module,
             target,
@@ -43,7 +43,7 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
     let context = format!("reconcile {} (pending {commit})", child.path.display());
     let result = (|| {
         if !git::oid(&commit) || saved.as_ref() != Some(&child.target) {
-            return Err("recorded target or commit is invalid; preserve the state and verify the original registration manually".into());
+            return Err("recorded target or commit differs from the registration".into());
         }
         inventory(store, repo)?;
         preflight(&child, &commit)?;
@@ -84,8 +84,7 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
         scope.verify_outgoing(&commit, &incoming)?;
         if git::ancestor(&child.path, &incoming, &commit)? {
             return Err(
-                "remote is behind the exact pending commit; use approve ROOT (hold retained)"
-                    .into(),
+                "remote tip changed during reconciliation; publication will recheck it".into(),
             );
         }
         preflight(&child, &commit)?;
@@ -96,7 +95,6 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
                 initial_head: commit.clone(),
                 current: commit.clone(),
                 incoming: incoming.clone(),
-                auto_push: repo.auto_push,
                 stage: Stage::Reconcile,
                 blocked: false,
                 snapshot: None,
@@ -127,21 +125,26 @@ pub(crate) fn reconcile(store: &Store, repo: &Repo, entry: &mut Entry) -> Result
         let fallback = "Reconcile pending commit with upstream";
         let draft =
             commit_message::prepare(store, &child, &scope, "reconcile", &parents, fallback)?;
-        if let Some(candidate) = draft {
-            let evidence = CommitEvidence {
-                tree: candidate.tree.clone(),
-                message: candidate.text.clone(),
-            };
-            if let Some(Hold::Active { operation }) = &mut entry.hold {
-                operation.stage = Stage::ReconcileMessage(evidence.clone());
-            }
-            store.save_entry(repo.id, entry)?;
-            candidate.recheck(&child, &scope, &parents)?;
-            commit_message::commit(&child.path, "reconcile commit", &evidence.message, true)?;
-            Prepared::verify(&child.path, &git::head(&child.path)?, &parents, &evidence)?;
-        } else {
-            commit_message::commit(&child.path, "reconcile commit", fallback, false)?;
+        let evidence = CommitEvidence {
+            tree: git::line(&child.path, "reconcile tree", &["write-tree"])?,
+            message: draft
+                .as_ref()
+                .map_or(fallback, |candidate| &candidate.text)
+                .to_owned(),
+        };
+        if let Some(Hold::Active { operation }) = &mut entry.hold {
+            operation.stage = Stage::ReconcileMessage(evidence.clone());
         }
+        store.save_entry(repo.id, entry)?;
+        if let Some(candidate) = &draft {
+            candidate.recheck(&child, &scope, &parents)?;
+        }
+        git::check_merge(&child.path, &commit, &incoming)?;
+        if git::line(&child.path, "reconcile tree", &["write-tree"])? != evidence.tree {
+            return Err("reconcile: index changed".into());
+        }
+        commit_message::commit(&child.path, "reconcile commit", &evidence.message, true)?;
+        Prepared::verify(&child.path, &git::head(&child.path)?, &parents, &evidence)?;
         // The dedicated recovery stage always produces Pending, even with auto-push enabled.
         super::recovery::resume(store, repo, entry)
     })();
@@ -154,13 +157,13 @@ fn preflight(repo: &Repo, expected: &str) -> Result<(), String> {
     let actual = git::head(&repo.path)?;
     if actual != expected {
         return Err(format!(
-            "HEAD mismatch: expected {expected}, actual {actual}; restore the exact pending HEAD manually without discarding local work, then retry reconcile ROOT"
+            "HEAD mismatch: expected {expected}, actual {actual}"
         ));
     }
     clean(&repo.path)
 }
 
-/// 대상 경로의 인덱스·작업 트리·자식에 미승인 변경이 없는지 확인한다.
+/// 대상 경로의 인덱스·작업 트리·자식에 미커밋 변경이 없는지 확인한다.
 ///
 /// # Errors
 /// Git 조회에 실패하거나 추적·미추적 파일 및 자식에 변경이 있으면 오류를 반환한다.
@@ -178,7 +181,7 @@ pub(super) fn clean(root: &Path) -> Result<(), String> {
     )?
     .is_empty()
     {
-        return Err("uncommitted changes; preserve and move local work aside manually, then retry reconcile ROOT".into());
+        return Err("the worktree contains uncommitted changes".into());
     }
     Ok(())
 }

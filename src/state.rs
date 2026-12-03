@@ -35,7 +35,7 @@ fn fault(entry: &Entry, point: &str) -> Result<(), String> {
     }
     let phase = match &entry.hold {
         Some(Hold::Pending { .. }) => "pending",
-        Some(Hold::Approved { .. }) => "approved",
+        Some(Hold::Publishing { .. }) => "publishing",
         Some(Hold::Active { operation }) => match operation.stage {
             crate::recovery::Stage::Snapshot if operation.snapshot.is_some() => "snapshot_prepared",
             crate::recovery::Stage::Snapshot => "snapshot",

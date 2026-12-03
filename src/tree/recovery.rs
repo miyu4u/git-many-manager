@@ -1,3 +1,8 @@
+mod publication;
+mod retry;
+pub(crate) use publication::publish_or_reconcile;
+pub(crate) use retry::retry_integration;
+
 use super::{Scope, inventory, node};
 use crate::{
     Hold, Repo, git,
@@ -28,19 +33,16 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
     let operation = match &entry.hold {
         Some(Hold::Detach { module, .. }) => {
             return Err(format!(
-                "continue with recover-detached ROOT {}",
+                "detached recovery is recorded for {}",
                 module.display()
             ));
         }
         Some(Hold::Active { operation }) => operation.clone(),
         Some(Hold::Integrating | Hold::Blocked) => {
-            return Err(
-                "recovery state lacks integration evidence; preserve it and inspect manually"
-                    .into(),
-            );
+            return Err("recovery record lacks integration data".into());
         }
-        Some(Hold::Pending { .. } | Hold::Approved { .. }) => {
-            return Err("use approve for a pending commit".into());
+        Some(Hold::Pending { .. } | Hold::Publishing { .. }) => {
+            return Err("recovery: publication record belongs to the publication phase".into());
         }
         None => return Err("repository is not blocked".into()),
     };
@@ -51,7 +53,6 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
     ]
     .iter()
     .all(|oid| git::oid(oid))
-        || operation.auto_push != repo.auto_push
     {
         return Err("recovery: invalid operation evidence".into());
     }
@@ -96,10 +97,7 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
             || git::ancestor(&target.path, &operation.current, &operation.incoming)?
             || git::ancestor(&target.path, &operation.incoming, &operation.current)?
         {
-            return Err(
-                "recovery: invalid reconcile parents; preserve the hold and inspect manually"
-                    .into(),
-            );
+            return Err("recovery: invalid reconcile parents".into());
         }
         if head != operation.current {
             let parents = git::line(
@@ -108,7 +106,7 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
                 &["rev-list", "--parents", "-n", "1", &head],
             )?;
             if parents != format!("{head} {} {}", operation.current, operation.incoming) {
-                return Err("recovery: HEAD does not match recorded reconcile parents; preserve the hold and inspect manually".into());
+                return Err("recovery: HEAD does not match recorded reconcile parents".into());
             }
         }
         if head != operation.current
@@ -141,7 +139,7 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
         let evidence = operation
             .snapshot
             .as_ref()
-            .ok_or("recovery: snapshot evidence missing; inspect manually")?;
+            .ok_or("recovery: snapshot record lacks commit contents")?;
         let parents = git::line(
             &target.path,
             "snapshot parents",
@@ -170,7 +168,7 @@ pub(crate) fn resume(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<()
                 prefix: module.unwrap_or(Path::new("")),
             };
             if !scope.plan_commit(&head)?.is_empty() {
-                return Err("recovery: incomplete submodule checkout; inspect manually".into());
+                return Err("recovery: incomplete submodule checkout".into());
             }
         }
         None
@@ -257,89 +255,7 @@ fn verify_clean_worktree(root: &Path) -> Result<(), String> {
         ],
     )?;
     if !changes.is_empty() {
-        return Err("recovery: worktree changed after interruption; inspect manually".into());
+        return Err("recovery: worktree changed after interruption".into());
     }
     Ok(())
-}
-
-// Inspect the actual push endpoint, not just the possibly different fetch endpoint.
-fn published(store: &Store, repo: &Repo, commit: &str, scope: &Scope<'_>) -> Result<bool, String> {
-    let upstream = git::fetch_target(store, &repo.path, &repo.target)?;
-    let url = git::endpoint(&repo.path, &repo.target.remote, true)?;
-    let row = git::line(
-        &repo.path,
-        "approval remote ref",
-        &[
-            "ls-remote",
-            "--exit-code",
-            "--refs",
-            "--",
-            &url,
-            &repo.target.upstream,
-        ],
-    )?;
-    let (remote_oid, remote_ref) = row.split_once('\t').ok_or("approval: invalid remote ref")?;
-    if !git::oid(remote_oid) || remote_ref != repo.target.upstream || upstream != remote_oid {
-        return Err("approval: fetch and push refs differ or changed; inspect manually".into());
-    }
-    if git::ancestor(&repo.path, commit, &upstream)? {
-        return Ok(true);
-    }
-    if !git::ancestor(&repo.path, &upstream, commit)? {
-        return Err("approval: remote diverged; reconcile manually".into());
-    }
-    scope.verify_outgoing(commit, &upstream)?;
-    Ok(false)
-}
-
-/// 정확한 승인 기록을 저장한 다음 원격을 대조하고 필요한 경우에만 푸시한다.
-pub(crate) fn approve(store: &Store, repo: &Repo, entry: &mut Entry) -> Result<(), String> {
-    let (commit, module, saved_target, approved) = match &entry.hold {
-        Some(Hold::Pending {
-            commit,
-            module,
-            target,
-        }) => (commit.clone(), module.clone(), target.clone(), false),
-        Some(Hold::Approved {
-            commit,
-            module,
-            target,
-        }) => (commit.clone(), module.clone(), Some(target.clone()), true),
-        _ => return Err("no commit is pending approval".into()),
-    };
-    if !git::oid(&commit) {
-        return Err("approval: invalid commit ID".into());
-    }
-    let child = target(repo, module.as_deref())?;
-    let saved_target = saved_target.ok_or(
-        "approval: legacy pending state lacks target evidence; preserve it and inspect manually",
-    )?;
-    if saved_target != child.target {
-        return Err("approval: recorded target changed".into());
-    }
-    inventory(store, repo)?;
-    git::validate(&child)?;
-    if git::head(&child.path)? != commit {
-        return Err("approval: HEAD is not the pending commit".into());
-    }
-    let scope = Scope {
-        store,
-        repo,
-        prefix: module.as_deref().unwrap_or(Path::new("")),
-    };
-    let already = published(store, &child, &commit, &scope)?;
-    if !approved {
-        entry.hold = Some(Hold::Approved {
-            commit: commit.clone(),
-            module,
-            target: child.target.clone(),
-        });
-        store.save_entry(repo.id, entry)?;
-    }
-    if !already {
-        git::push(&child, &commit)?;
-    }
-    entry.hold = None;
-    entry.last = Some("approved".into());
-    store.save_entry(repo.id, entry)
 }

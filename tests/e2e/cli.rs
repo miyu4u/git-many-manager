@@ -18,6 +18,7 @@ mod registration;
 mod shutdown;
 mod status;
 mod sync;
+mod unattended;
 mod webhook;
 
 fn isolated(command: &mut Command) -> &mut Command {
@@ -207,50 +208,12 @@ fn normal_sync_commits_add_edit_delete_and_fetches_without_agent() {
             .unwrap();
         assert_eq!(timestamp.len(), 25);
         assert!(chrono::DateTime::parse_from_rfc3339(timestamp).is_ok());
-        assert!(
-            message
-                .contains("\nSync-Trigger: manual\nInterval-Seconds: 1\nConflict-Auto-Push: true")
-        );
+        assert!(message.contains("\nSync-Trigger: manual\nInterval-Seconds: 1"));
     }
     assert_eq!(git(&f.local, &["status", "--porcelain"]), "");
     let head = git(&f.local, &["rev-parse", "HEAD"]);
     f.sync();
     assert_eq!(git(&f.local, &["rev-parse", "HEAD"]), head);
-}
-
-#[test]
-fn pending_survives_fresh_daemon_and_requires_approval() {
-    let f = Fixture::new();
-    let script = f.script();
-    f.add(&[
-        "--agent",
-        "omp",
-        "--agent-bin",
-        script.to_str().unwrap(),
-        "--auto-push",
-        "false",
-    ]);
-    f.upstream_change("shared", "remote\n");
-    fs::write(f.local.join("shared"), "local\n").unwrap();
-    assert!(f.sync().contains("pending"));
-    assert_eq!(git(&f.local, &["show", "HEAD:shared"]), "merged");
-    let pending_message = git(&f.local, &["show", "-s", "--format=%B", "HEAD"]);
-    assert!(pending_message.ends_with("Conflict-Auto-Push: false"));
-    let daemon = f.daemon();
-    wait_until(|| {
-        fs::read_to_string(f.tmp.path().join("state/operations.jsonl"))
-            .is_ok_and(|log| log.contains("repo-1: sync held (pending)"))
-    });
-    daemon.stop();
-    daemon.wait_success();
-    assert_eq!(git(&f.remote, &["show", "main:shared"]), "remote");
-    assert!(f.ok(&["status"]).contains("pending"));
-    f.ok(&["approve", f.local.to_str().unwrap()]);
-    assert_eq!(git(&f.remote, &["show", "main:shared"]), "merged");
-    assert_eq!(
-        git(&f.remote, &["show", "-s", "--format=%B", "main"]),
-        pending_message
-    );
 }
 
 #[test]

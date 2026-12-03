@@ -73,7 +73,7 @@ impl Scope<'_> {
             .filter(|m| parent(self.repo, &m.path) == self.prefix)
             .collect();
         if links.len() != children.len() {
-            return Err("submodule paths added or removed; review topology manually".into());
+            return Err("submodule paths differ from the registered topology".into());
         }
         for module in children {
             let rel = module
@@ -82,7 +82,7 @@ impl Scope<'_> {
                 .map_err(|_| "invalid registered submodule path")?;
             let expected = links
                 .get(rel)
-                .ok_or("submodule path changed; review topology manually")?;
+                .ok_or("submodule path differs from the registration")?;
             at(
                 &module.path,
                 self.visit_child(module, expected, alignment, plan),
@@ -136,14 +136,11 @@ impl Scope<'_> {
             return Ok(());
         }
         if module.target.is_some() {
-            return Err(
-                "gitlink differs from the attached child HEAD; reconcile the two branches manually"
-                    .into(),
-            );
+            return Err("gitlink differs from the attached child HEAD".into());
         }
         detached_clean(&root)?;
         if !git::ancestor(&root, &before, expected)? {
-            return Err("detached gitlink would move backwards or diverge; review manually".into());
+            return Err("detached gitlink is not a fast-forward".into());
         }
         plan.push(Checkout {
             path: root,
@@ -231,7 +228,7 @@ impl Scope<'_> {
                 .collect();
             if revisions.len() > MAX_UNPUBLISHED_COMMITS {
                 return Err(format!(
-                    "submodule outgoing history exceeds {MAX_UNPUBLISHED_COMMITS} commits; review and publish manually"
+                    "submodule outgoing history exceeds {MAX_UNPUBLISHED_COMMITS} commits"
                 ));
             }
             let mut checked = BTreeSet::from([submodules::tree_links(&root, commit)?]);

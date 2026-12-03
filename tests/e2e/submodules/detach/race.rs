@@ -34,7 +34,7 @@ exec git "$@"
         .env("WITNESS", &witness)
         .arg("--state-dir")
         .arg(f.tmp.path().join("state"))
-        .args(["recover-detached", path_str(&f.root), "mid/leaf"])
+        .args(["sync", path_str(&f.root)])
         .output()
         .unwrap();
     assert!(!attempt.status.success());
@@ -44,9 +44,6 @@ exec git "$@"
         tip(&f.leaf, &format!("refs/git-many-manager/preserved/{oid}")),
         oid
     );
-    assert_eq!(
-        checked(f.cli(&["sync", path_str(&f.root)]), &["sync"]),
-        "recovering_detached"
-    );
+    f.assert_sync_refused();
     assert_eq!(f.remote_tips(), before);
 }

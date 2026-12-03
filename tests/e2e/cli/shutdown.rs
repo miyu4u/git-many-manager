@@ -41,7 +41,7 @@ fn process_running(pid: &str) -> bool {
     !status.trim().is_empty() && !status.trim().starts_with('Z')
 }
 
-#[test_case((); "실행 중 강제 종료한 agent 그룹을 운영자가 회수한 뒤 잠금과 복구 상태를 재사용한다")]
+#[test_case((); "강제 종료와 agent 회수 뒤 다음 실행이 충돌을 복구하고 게시한다")]
 fn forced_active_agent_recovery(_: ()) {
     for _ in 0..2 {
         let f = Fixture::new();
@@ -55,14 +55,7 @@ fn forced_active_agent_recovery(_: ()) {
             ),
         )
         .unwrap();
-        f.add(&[
-            "--agent",
-            "omp",
-            "--agent-bin",
-            script.to_str().unwrap(),
-            "--auto-push",
-            "false",
-        ]);
+        f.add(&["--agent", "omp", "--agent-bin", script.to_str().unwrap()]);
         fs::write(
             f.tmp.path().join("state/config.json"),
             r#"{"scheduler":{"initial_spread_secs":0,"jitter_enabled":false}}"#,
@@ -86,16 +79,12 @@ fn forced_active_agent_recovery(_: ()) {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
-        let next = f.daemon();
-        std::thread::sleep(Duration::from_millis(300));
-        next.stop();
-        next.wait_success();
-        assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
+        assert_ne!(git(&f.remote, &["rev-parse", "main"]), remote);
+        assert_eq!(git(&f.remote, &["show", "main:shared"]), "merged");
     }
 }
 
-#[test_case(false; "SIGTERM 중 장시간 agent를 완료하고 미승인 커밋을 보존한다")]
+#[test_case(false; "SIGTERM 중 장시간 agent를 완료하고 결과를 게시한다")]
 #[test_case(true; "SIGTERM 기한 초과 시 agent 프로세스 그룹을 중단하고 복구 상태를 보존한다")]
 fn agent_shutdown(deadline: bool) {
     let f = Fixture::new();
@@ -109,14 +98,7 @@ fn agent_shutdown(deadline: bool) {
         String::new()
     };
     fs::write(&script, format!("#!/bin/sh\nset -eu\n{spawn_descendant}echo $$ > '{}'\nwhile test ! -f '{}'; do sleep 0.1; done\nprintf 'merged\\n' > shared\n", marker.display(), release.display())).unwrap();
-    f.add(&[
-        "--agent",
-        "omp",
-        "--agent-bin",
-        script.to_str().unwrap(),
-        "--auto-push",
-        "false",
-    ]);
+    f.add(&["--agent", "omp", "--agent-bin", script.to_str().unwrap()]);
     fs::write(
         f.tmp.path().join("state/config.json"),
         r#"{"scheduler":{"initial_spread_secs":0,"jitter_enabled":false}}"#,
@@ -141,44 +123,17 @@ fn agent_shutdown(deadline: bool) {
         std::thread::sleep(Duration::from_millis(25));
     };
     assert_eq!(status.success(), !deadline);
-    assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
     let state: serde_json::Value =
         serde_json::from_slice(&fs::read(f.tmp.path().join("state/repo-1.json")).unwrap()).unwrap();
     if deadline {
+        assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
         assert!(state["hold"].is_object());
         let descendant = fs::read_to_string(descendant).unwrap();
         wait_until(|| {
             !process_running(&group.0.to_string()) && !process_running(descendant.trim())
         });
-        let output = f.output(&["sync", f.local.to_str().unwrap()]);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
-    } else {
-        assert_eq!(state["hold"]["state"], "pending");
-        let pending = git(&f.local, &["rev-parse", "HEAD"]);
-        for forced in [true, false, true, false] {
-            let mut next = f.daemon();
-            std::thread::sleep(Duration::from_millis(500));
-            assert!(next.0.try_wait().unwrap().is_none(), "restart failed");
-            if forced {
-                signal(&next, "-KILL");
-                assert!(!next.0.wait().unwrap().success());
-            } else {
-                next.stop();
-                next.wait_success();
-            }
-            let state: serde_json::Value =
-                serde_json::from_slice(&fs::read(f.tmp.path().join("state/repo-1.json")).unwrap())
-                    .unwrap();
-            assert_eq!(state["hold"]["state"], "pending");
-            assert_eq!(git(&f.local, &["rev-parse", "HEAD"]), pending);
-            assert_eq!(git(&f.remote, &["rev-parse", "main"]), remote);
-        }
-        f.ok(&["approve", f.local.to_str().unwrap()]);
-        assert_eq!(git(&f.remote, &["rev-parse", "main"]), pending);
+        fs::write(&script, "#!/bin/sh\nprintf 'merged\\n' > shared\n").unwrap();
+        f.sync();
     }
+    assert_eq!(git(&f.remote, &["show", "main:shared"]), "merged");
 }

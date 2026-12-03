@@ -50,7 +50,6 @@ fn resolves_actual_rebase_and_rejects_lost_ownership() {
         interval: 1,
         agent: Some("omp".into()),
         agent_bin: Some(agent),
-        auto_push: false,
         webhook_env: None,
     };
     let calls = Cell::new(0);

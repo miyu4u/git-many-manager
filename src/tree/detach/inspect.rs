@@ -46,7 +46,7 @@ pub(super) fn direct_ref(root: &Path, name: &str) -> Result<Option<String>, Stri
         &["symbolic-ref", "-q", "--no-recurse", name],
     )?;
     if status.code() != Some(1) {
-        return Err(format!("cannot use symbolic or unreadable ref {name}"));
+        return Err(format!("ref {name} is symbolic or unreadable"));
     }
     let (status, out) = git::run(root, "local ref", &["rev-parse", "--verify", "-q", name])?;
     if status.code() == Some(1) && out.is_empty() {
@@ -68,7 +68,7 @@ pub(super) const CONFIG: [(&str, &str); 2] = [
     ("branch.main.merge", MAIN),
 ];
 
-/// 현재 적용되는 설정이 없거나 정확히 하나의 승인된 값인지 확인한다.
+/// 현재 적용되는 설정이 없거나 기록과 일치하는 단일 값인지 확인한다.
 pub(super) fn configured(root: &Path, key: &str, expected: &str) -> Result<bool, String> {
     let (status, value) = git::run(
         root,
@@ -80,9 +80,7 @@ pub(super) fn configured(root: &Path, key: &str, expected: &str) -> Result<bool,
     } else if status.success() && value.strip_suffix(b"\0") == Some(expected.as_bytes()) {
         Ok(true)
     } else {
-        Err(format!(
-            "{key} differs from the expected unique value {expected}"
-        ))
+        Err(format!("{key} differs from the expected value {expected}"))
     }
 }
 
@@ -132,7 +130,7 @@ pub(super) fn available(root: &Path, attached: bool) -> Result<(), String> {
     if !(attached && status.success() && branch.strip_suffix(b"\n") == Some(MAIN.as_bytes())
         || !attached && status.code() == Some(1))
     {
-        return Err("checkout no longer matches registered branch".into());
+        return Err("checkout differs from the recorded branch".into());
     }
     let rows = git::git(
         root,
@@ -146,7 +144,7 @@ pub(super) fn available(root: &Path, attached: bool) -> Result<(), String> {
         .filter(|row| *row == b"branch refs/heads/main")
         .count();
     if owners != usize::from(attached) {
-        return Err("main is in another worktree".into());
+        return Err("another worktree has main checked out".into());
     }
     Ok(())
 }
@@ -159,7 +157,7 @@ pub(super) fn work(root: &Path) -> Result<String, String> {
             .is_some_and(|b| *b == b'S' || b.is_ascii_lowercase())
     }) {
         return Ok(format!(
-            "skip-worktree or assume-unchanged entry {:?}; index flag prevents a complete snapshot",
+            "skip-worktree or assume-unchanged entry {:?}",
             String::from_utf8_lossy(entry)
         ));
     }
@@ -214,7 +212,7 @@ pub(super) fn remote_main(store: &Store, root: &Path) -> Result<String, String> 
     {
         git::git(
             root,
-            "fetch remote main for recovery",
+            "fetch remote main for review",
             &[
                 "fetch",
                 "--no-tags",

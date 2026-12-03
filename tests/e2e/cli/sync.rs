@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn ordinary_changes_push_even_when_automatic_conflict_push_is_disabled() {
+fn ordinary_changes_are_pushed() {
     let f = Fixture::new();
-    f.add(&["--auto-push", "false"]);
+    f.add(&[]);
     fs::write(f.local.join("ordinary"), "published\n").unwrap();
     f.sync();
     assert_eq!(git(&f.remote, &["show", "main:ordinary"]), "published");
@@ -17,7 +17,7 @@ fn ordinary_changes_push_even_when_automatic_conflict_push_is_disabled() {
 fn daemon_retries_rejected_ordinary_push_against_latest_upstream() {
     for diverged in [false, true] {
         let f = Fixture::new();
-        f.add(&["--auto-push", "false"]);
+        f.add(&[]);
         fs::write(
             f.tmp.path().join("state/config.json"),
             r#"{"scheduler":{"initial_spread_secs":0,"jitter_enabled":false,"backoff_initial_secs":1,"backoff_max_secs":1}}"#,
@@ -51,21 +51,21 @@ fn daemon_retries_rejected_ordinary_push_against_latest_upstream() {
 }
 
 #[test]
-fn rejected_approval_push_stays_held_until_approval_is_retried() {
-    let f = recovery::pending_fixture();
+fn rejected_push_preserves_local_commit_and_sync_retries() {
+    let f = Fixture::new();
+    f.add(&[]);
     let before = git(&f.remote, &["rev-parse", "main"]);
-    let pending = git(&f.local, &["rev-parse", "HEAD"]);
     let hook = reject_push(&f);
-    let args = ["approve", f.local.to_str().unwrap()];
-    let failed = f.output(&args);
+    fs::write(f.local.join("retry"), "preserved\n").unwrap();
+    let failed = f.output(&["sync", f.local.to_str().unwrap()]);
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("push: Git failed"));
-    fs::remove_file(hook).unwrap();
-
-    assert!(f.sync().contains("pending"));
+    let local = git(&f.local, &["rev-parse", "HEAD"]);
+    assert_ne!(local, before);
     assert_eq!(git(&f.remote, &["rev-parse", "main"]), before);
-    f.ok(&args);
-    assert_eq!(git(&f.remote, &["rev-parse", "main"]), pending);
+    assert_eq!(git(&f.local, &["show", "HEAD:retry"]), "preserved");
+    fs::remove_file(hook).unwrap();
+    f.sync();
+    assert_eq!(git(&f.remote, &["rev-parse", "main"]), local);
 }
 
 fn reject_push(f: &Fixture) -> PathBuf {

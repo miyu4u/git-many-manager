@@ -99,16 +99,14 @@ pub(crate) fn idle(root: &Path) -> Result<(), String> {
     ] {
         match fs::symlink_metadata(Path::new(&git_dir).join(name)) {
             Ok(_) => {
-                return Err(
-                    "operation check: existing Git operation; finish or abort it manually".into(),
-                );
+                return Err("operation check: another Git operation is in progress".into());
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(_) => return Err("operation check: could not inspect Git state".into()),
         }
     }
     if !unmerged(root)?.is_empty() {
-        return Err("operation check: existing unmerged index; resolve it manually".into());
+        return Err("operation check: the index contains unmerged entries".into());
     }
     Ok(())
 }
