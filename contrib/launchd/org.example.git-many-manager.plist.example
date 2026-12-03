@@ -4,10 +4,11 @@
 <!--
   macOS GUI LaunchAgent example. In a private copy, replace the binary
   path, the state path, and PATH with absolute paths for the login account.
-  launchd does not expand tilde or shell variables in plist values.
+  launchd uses plist values literally. Use absolute paths in place of tilde
+  expressions and shell variables.
   Use the same state directory for terminal commands and this service.
   Check Git, curl, the selected agent, and noninteractive authentication in
-  the GUI environment. The job does not inherit the terminal's SSH_AUTH_SOCK.
+  the GUI environment. Check SSH_AUTH_SOCK in the launchd GUI domain separately.
   Put DISCORD_WEBHOOK_URL in the private .env file in the state directory.
   Configure rolling task logs in config.json in the same directory.
 
@@ -17,6 +18,10 @@
   Check, then load the saved copy:
     plist="$HOME/Library/LaunchAgents/org.example.git-many-manager.plist"
     plutil -lint "$plist" && launchctl bootstrap "gui/$(id -u)" "$plist"
+
+  ThrottleInterval limits restart frequency after an error exit.
+  Use kickstart to restart after a clean exit and bootout to stop the service.
+  See docs/launchd.md in the repository for setup and troubleshooting.
 
   To unload:
     launchctl bootout "gui/$(id -u)/org.example.git-many-manager"
@@ -36,6 +41,15 @@
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ExitTimeOut</key>
+    <integer>45</integer>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
     <key>RunAtLoad</key>
     <true/>
 </dict>

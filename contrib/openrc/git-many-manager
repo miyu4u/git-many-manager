@@ -6,7 +6,9 @@ command=/usr/local/bin/git-many-manager
 command_args="--state-dir /var/lib/git-many-manager daemon"
 command_user=git-many-manager:git-many-manager
 directory=/var/lib/git-many-manager
-retry="TERM/90/KILL/5"
+retry="TERM/45/KILL/5"
+# OpenRC cgroup 지원이 활성화된 호스트에서 잔여 자식 프로세스를 정리한다.
+rc_cgroup_cleanup="yes"
 respawn_delay=5
 respawn_max=5
 respawn_period=60
@@ -16,4 +18,20 @@ export PATH="/usr/local/bin:$PATH"
 
 depend() {
     need net
+}
+
+stop_post() {
+    local root group
+    command -v cgroup2_find_path >/dev/null || return 0
+    root="$(cgroup2_find_path)"
+    [ -n "$root" ] || return 0
+    group="$root/openrc.${RC_SVCNAME}"
+    [ -f "$group/cgroup.kill" ] || return 0
+
+    # OpenRC 0.63의 정리 검사는 unified의 openrc.<서비스> 경로를 놓친다.
+    # stop 명령도 같은 그룹에 들어가므로 호출 셸을 먼저 빼고 잔여 프로세스를 회수한다.
+    if grep -qx "$$" "$group/cgroup.procs"; then
+        printf '0\n' > "$root/cgroup.procs" || return 1
+    fi
+    printf '1\n' > "$group/cgroup.kill"
 }
