@@ -46,9 +46,7 @@ pub(super) fn direct_ref(root: &Path, name: &str) -> Result<Option<String>, Stri
         &["symbolic-ref", "-q", "--no-recurse", name],
     )?;
     if status.code() != Some(1) {
-        return Err(format!(
-            "cannot use symbolic or unreadable ref {name}; inspect it manually"
-        ));
+        return Err(format!("cannot use symbolic or unreadable ref {name}"));
     }
     let (status, out) = git::run(root, "local ref", &["rev-parse", "--verify", "-q", name])?;
     if status.code() == Some(1) && out.is_empty() {
@@ -83,7 +81,7 @@ pub(super) fn configured(root: &Path, key: &str, expected: &str) -> Result<bool,
         Ok(true)
     } else {
         Err(format!(
-            "{key} differs from the expected unique value {expected}; review it manually"
+            "{key} differs from the expected unique value {expected}"
         ))
     }
 }
@@ -134,7 +132,7 @@ pub(super) fn available(root: &Path, attached: bool) -> Result<(), String> {
     if !(attached && status.success() && branch.strip_suffix(b"\n") == Some(MAIN.as_bytes())
         || !attached && status.code() == Some(1))
     {
-        return Err("checkout no longer matches reviewed branch; inspect and preview again".into());
+        return Err("checkout no longer matches registered branch".into());
     }
     let rows = git::git(
         root,
@@ -148,7 +146,7 @@ pub(super) fn available(root: &Path, attached: bool) -> Result<(), String> {
         .filter(|row| *row == b"branch refs/heads/main")
         .count();
     if owners != usize::from(attached) {
-        return Err("main is in another worktree; release it there and preview again".into());
+        return Err("main is in another worktree".into());
     }
     Ok(())
 }
@@ -161,7 +159,7 @@ pub(super) fn work(root: &Path) -> Result<String, String> {
             .is_some_and(|b| *b == b'S' || b.is_ascii_lowercase())
     }) {
         return Ok(format!(
-            "skip-worktree or assume-unchanged entry {:?}; inspect its content and clear the flag manually",
+            "skip-worktree or assume-unchanged entry {:?}; index flag prevents a complete snapshot",
             String::from_utf8_lossy(entry)
         ));
     }
@@ -187,7 +185,7 @@ fn advertised(root: &Path, url: &str) -> Result<String, String> {
         &["ls-remote", "--exit-code", "--refs", "--", url, MAIN],
     )?;
     if status.code() == Some(2) {
-        return Err("remote main is absent; verify the intended remote branch manually".into());
+        return Err("remote main is absent".into());
     }
     let id = std::str::from_utf8(&row)
         .ok()
@@ -216,7 +214,7 @@ pub(super) fn remote_main(store: &Store, root: &Path) -> Result<String, String> 
     {
         git::git(
             root,
-            "fetch remote main for review",
+            "fetch remote main for recovery",
             &[
                 "fetch",
                 "--no-tags",

@@ -5,7 +5,6 @@ fn commit_created_at_checkout_boundary_is_preserved_and_never_published() {
     let f = Fixture::new();
     detached_commit(&f);
     f.register();
-    let approval = preview(&f);
     let before = f.remote_tips();
     let bin = f.tmp.path().join("bin");
     fs::create_dir(&bin).unwrap();
@@ -35,13 +34,7 @@ exec git "$@"
         .env("WITNESS", &witness)
         .arg("--state-dir")
         .arg(f.tmp.path().join("state"))
-        .args([
-            "recover-detached",
-            path_str(&f.root),
-            "mid/leaf",
-            "--apply",
-            &approval,
-        ])
+        .args(["recover-detached", path_str(&f.root), "mid/leaf"])
         .output()
         .unwrap();
     assert!(!attempt.status.success());

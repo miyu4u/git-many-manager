@@ -11,15 +11,11 @@ fn ready(root: &Path, plan: &Plan, attached: bool) -> Result<Local, String> {
     inspect::available(root, attached)?;
     let work = inspect::work(root)?;
     if !work.is_empty() {
-        return Err(format!(
-            "worktree changed; preserve local work and inspect manually:\n{work}"
-        ));
+        return Err(format!("worktree changed:\n{work}"));
     }
     let now = Local::read(root)?;
     if !now.matches_transition(&plan.start, &plan.result, attached) {
-        return Err(
-            "HEAD, local main or upstream changed; preserve local history and preview again".into(),
-        );
+        return Err("HEAD, local main or upstream changed".into());
     }
     Ok(now)
 }
@@ -28,11 +24,19 @@ fn ready(root: &Path, plan: &Plan, attached: bool) -> Result<Local, String> {
 fn protect(root: &Path, guard: &str, plan: &Plan) -> Result<(), String> {
     match inspect::direct_ref(root, guard)? {
         Some(id) if id == plan.start.head => Ok(()),
-        Some(_) => Err("recovery safety ref differs from the reviewed detached HEAD; preserve it and inspect manually".into()),
+        Some(_) => Err("recovery ref differs from the recorded detached HEAD".into()),
         None => {
-            git::git(root, "protect detached history", &[
-                "update-ref", "--no-deref", guard, &plan.start.head, &"0".repeat(plan.start.head.len()),
-            ])?;
+            git::git(
+                root,
+                "protect detached history",
+                &[
+                    "update-ref",
+                    "--no-deref",
+                    guard,
+                    &plan.start.head,
+                    &"0".repeat(plan.start.head.len()),
+                ],
+            )?;
             Ok(())
         }
     }
@@ -57,9 +61,7 @@ fn verify_switched_source(root: &Path, expected: &str) -> Result<(), String> {
         .strip_prefix("checkout: moving from ")
         .and_then(|s| s.strip_suffix(" to main"))
         .filter(|s| git::oid(s))
-        .ok_or(
-            "cannot verify the detached checkout source; preserve HEAD reflog and review manually",
-        )?;
+        .ok_or("cannot verify the detached checkout source")?;
     if actual != expected {
         let reference = format!("refs/git-many-manager/preserved/{actual}");
         match inspect::direct_ref(root, &reference)? {
@@ -79,12 +81,12 @@ fn verify_switched_source(root: &Path, expected: &str) -> Result<(), String> {
             }
             Some(_) => {
                 return Err(format!(
-                    "{reference} already exists; preserve detached tip {actual} manually"
+                    "{reference} points to a different commit than {actual}"
                 ));
             }
         }
         return Err(format!(
-            "checkout source changed: expected {expected}; local commit {actual} preserved at {reference}. Restore the reviewed detached HEAD, finish this recovery, then integrate the preserved commit before sync"
+            "checkout source changed: expected {expected}; local commit {actual} preserved at {reference}"
         ));
     }
     Ok(())
@@ -134,7 +136,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
         }
         git::git(
             root,
-            "fast-forward reviewed main (inspect ignored files on refusal)",
+            "fast-forward recorded main (inspect ignored files on refusal)",
             &[
                 "-c",
                 "branch.main.mergeOptions=",
@@ -148,10 +150,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
         )?;
     }
     if ready(root, plan, true)?.head != plan.result {
-        return Err(
-            "main did not reach the reviewed commit; preserve the safety ref and inspect manually"
-                .into(),
-        );
+        return Err("main did not reach the recorded commit".into());
     }
     Ok(())
 }
@@ -160,7 +159,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
 pub(super) fn release(root: &Path, guard: &str, plan: &Plan) -> Result<(), String> {
     if let Some(id) = inspect::direct_ref(root, guard)? {
         if id != plan.start.head {
-            return Err("recovery safety ref changed; leave it intact and inspect manually".into());
+            return Err("recovery ref changed; leave it intact and inspect manually".into());
         }
         git::git(
             root,

@@ -74,17 +74,15 @@ enum Action {
     Approve { path: PathBuf },
     /// Reintegrate a diverged pending commit without pushing; requires fresh approval.
     Reconcile { path: PathBuf },
-    /// Review a registered detached submodule before attaching it to origin's main.
-    /// No push or ancestor gitlink update occurs until a subsequent sync.
-    /// If held, preserve local changes, resolve the reported issue and review again.
+    /// Recover a detached submodule or continue its rebase, then synchronize the registered tree.
     RecoverDetached {
         /// Registered root working tree.
         path: PathBuf,
         /// Registered submodule path relative to the root (e.g. mid/leaf).
         module: PathBuf,
-        /// Apply the reviewed plan locally, only if its token still matches.
-        #[arg(long, value_name = "TOKEN")]
-        apply: Option<String>,
+        /// Display the recovery mode and upstream commit.
+        #[arg(long)]
+        inspect: bool,
     },
     /// Clear a blocked state after manually cleaning up the Git operation.
     Resume { path: PathBuf },
@@ -302,9 +300,9 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
         Action::RecoverDetached {
             path,
             module,
-            apply,
+            inspect,
         } => {
-            let report = tree::recover_detached(store, &path, &module, apply.as_deref())?;
+            let report = tree::recover_and_publish(store, &path, &module, inspect)?;
             log.output(format_args!("{report}"));
         }
         Action::Resume { path } => {
