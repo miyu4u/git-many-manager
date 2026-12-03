@@ -3,6 +3,7 @@ mod fixture;
 mod logging;
 mod scheduler;
 mod schema;
+mod shutdown;
 
 use fixture::{Fixture, Guard, wait_for};
 use serde_json::Value;

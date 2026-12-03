@@ -100,6 +100,7 @@ pub(crate) fn acquire(store: &Store, url: &str) -> Result<Permit, String> {
     let policy = store.fetch_policy();
     let deadline = Instant::now() + FETCH_CAPACITY_TIMEOUT;
     loop {
+        crate::runtime::shutdown::check()?;
         if let Some(gate) = store.lock(&format!("{prefix}-gate"))? {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

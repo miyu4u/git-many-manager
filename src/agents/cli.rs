@@ -44,6 +44,7 @@ pub(super) fn run(
     webhook_env: Option<&str>,
     search_bare_name: bool,
 ) -> Result<(), String> {
+    crate::runtime::shutdown::check()?;
     let mut command = agent_command(kind, executable, cwd, prompt, webhook_env, search_bare_name)?;
     let mut child = command
         .spawn()
@@ -133,6 +134,9 @@ fn absolute_path(path: &Path) -> io::Result<Cow<'_, Path>> {
 fn wait_for_exit(kind: &str, child: &mut Child, timeout: Duration) -> Result<(), String> {
     let start = Instant::now();
     loop {
+        if let Err(reason) = crate::runtime::shutdown::check() {
+            return Err(terminate(child, format_args!("{kind}: {reason}")));
+        }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => return Err(format!("{kind} exited unsuccessfully: {status}")),

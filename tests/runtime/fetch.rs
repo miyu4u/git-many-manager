@@ -18,6 +18,8 @@ fn accept(socket: &TcpListener) -> TcpStream {
     let mut stream = None;
     wait_for(|| match socket.accept() {
         Ok((client, _)) => {
+            // BSD의 O_NONBLOCK 상속을 해제해 read_timeout 동안 요청을 기다린다.
+            client.set_nonblocking(false).unwrap();
             stream = Some(client);
             true
         }
@@ -45,6 +47,34 @@ fn reject(mut stream: TcpStream) {
     stream
         .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .unwrap();
+}
+
+#[test_case::test_case(false; "헤더가 나뉘어 도착하면 전체 요청을 읽은 뒤 응답한다")]
+#[test_case::test_case(true; "요청 행과 헤더가 지연되어도 전체 요청을 읽은 뒤 응답한다")]
+fn delayed_request_is_read_completely(delay_request_line: bool) {
+    let socket = listen();
+    let address = socket.local_addr().unwrap();
+    let writer = std::thread::spawn(move || {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        if delay_request_line {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        client
+            .write_all(b"GET /repo.git/info/refs?service=git-upload-pack HTTP/1.1\r\n")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        client.write_all(b"Host: local").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        client.write_all(b"host\r\n\r\n").unwrap();
+        let mut response = String::new();
+        BufReader::new(client).read_line(&mut response).unwrap();
+        assert_eq!(response, "HTTP/1.1 404 Not Found\r\n");
+    });
+    reject(accept(&socket));
+    writer.join().unwrap();
 }
 
 #[test]
