@@ -16,7 +16,7 @@ ExecStart=/usr/local/bin/git-many-manager --state-dir /var/lib/git-many-manager 
 Restart=on-failure
 RestartSec=5s
 KillMode=mixed
-TimeoutStopSec=90s
+TimeoutStopSec=45s
 
 [Install]
 WantedBy=multi-user.target
