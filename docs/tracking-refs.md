@@ -1,20 +1,23 @@
-# 등록 upstream의 tracking ref 정책
+# Tracking Refs for Registered Upstreams
 
-등록한 upstream을 fetch할 때 `remote.<name>.fetch`의 유효한 refspec에서 대응 tracking ref 하나를 선택한다. 기본 `+refs/heads/*:refs/remotes/origin/*` 설정과 사용자 지정 destination을 지원한다. full ref 이름의 exact source와 단일 wildcard 매핑을 해석하고 negative refspec으로 제외한 upstream에는 tracking 갱신을 생략한다.
+When Git Many Manager fetches a registered upstream, it uses the effective refspecs in `remote.<name>.fetch` to select the corresponding tracking ref. It supports the default `+refs/heads/*:refs/remotes/origin/*` mapping and custom destinations. It matches full source ref names against exact sources or single-wildcard patterns. A matching negative refspec suppresses the tracking ref update.
 
-## 매핑과 갱신 범위
+## Mapping and Update Scope
 
-- 매핑이 없으면 기존 FETCH_HEAD 기반 동기화를 계속한다. 이 경우 해당 upstream에 대한 tracking ref와 ahead/behind 표시는 사용자 Git 설정에 따른다. 매핑은 Git upstream 조회와 같이 full ref 이름으로 판정하며, `main:refs/remotes/custom/main`처럼 축약 source만 지정된 설정은 `refs/heads/main`의 tracking 매핑으로 사용하지 않는다.
-- 축약 negative source `^main`도 full ref인 `refs/heads/main`을 제외하지 않는다. 빈 source `:refs/cache/head`는 Git에서 원격 HEAD를 뜻하지만 등록한 full upstream의 매핑으로 사용하지 않는다.
-- 여러 destination에 대응하거나 refspec 형식이 잘못되면 전송 전에 오류를 반환한다. `refs/heads/`, `refs/tags/` destination과 symbolic tracking ref에도 오류를 반환한다.
-- fetch는 등록한 upstream 하나를 가져와 FETCH_HEAD의 commit OID를 검증한다. 대응 tracking ref 하나만 같은 OID로 갱신한다. 관련 없는 tracking ref, tag, 작업 브랜치는 유지한다.
-- fast-forward 완료 시 tracking ref는 가져온 upstream OID를 가리킨다. 로컬 브랜치가 같은 OID이면 Git의 ahead/behind 결과는 `0 0`이다.
-- push 성공 시 선택한 tracking ref를 게시한 commit OID로 갱신한다. 등록 remote의 push URL과 기존 원격 검증을 사용한다. 해당 Git 프로세스에만 fetch 매핑이 없는 임시 remote 이름을 구성하여 Git의 자동 tracking 갱신을 제어하고, 등록 remote의 `receivepack`, `proxy`, `proxyAuthMethod` 설정을 전달한다. 저장소의 remote 설정은 유지한다. `pre-push` hook을 실행하고 hook의 거부 결과를 따른다. hook의 첫 번째 인자는 해당 프로세스의 임시 remote 이름(`gmm-push-…`), 두 번째 인자는 등록한 push URL이다. 원격명에 따라 분기하는 hook은 이 임시 이름 계약과 두 번째 인자를 함께 고려해야 한다.
+- With no matching mapping, sync continues using `FETCH_HEAD`. The tracking ref and ahead/behind display for that upstream then follow the user's Git configuration. Git Many Manager matches the full ref name, as Git does during upstream lookup. An abbreviated source such as `main:refs/remotes/custom/main` leaves `refs/heads/main` unmapped by that refspec.
+- An abbreviated negative source such as `^main` leaves `refs/heads/main` eligible for mapping. Git interprets the empty source in `:refs/cache/head` as the remote `HEAD`. Git Many Manager uses only refspecs whose source matches the registered full upstream ref name.
+- Git Many Manager returns an error before transfer if the upstream maps to multiple destinations or a refspec is malformed. Destinations under `refs/heads/` or `refs/tags/` and symbolic tracking refs also cause errors.
+- Fetch retrieves the registered upstream and verifies the commit OID in `FETCH_HEAD`. It updates only the corresponding tracking ref to that OID. Other tracking refs, tags, and local branches stay unchanged.
+- After a fast-forward, the tracking ref points to the fetched upstream OID. Git reports ahead/behind counts of `0 0` when the local branch points to the same OID.
+- After a successful push, Git Many Manager updates the selected tracking ref to the pushed commit OID. It uses the registered remote's push URL and applies the same remote checks. To control Git's automatic tracking updates, it sets a temporary remote name with no fetch mapping for that Git process and passes through the registered remote's `receivepack`, `proxy`, and `proxyAuthMethod` settings. The repository's remote configuration stays unchanged.
+- Git runs the `pre-push` hook and honors its rejection. The first argument is the temporary remote name (`gmm-push-…`); the second is the registered push URL. Hooks that distinguish remotes should account for the temporary name and use the push URL to identify the remote.
 
-## 원격 이력 변경과 동시 수정
+## Remote History Changes and Concurrent Updates
 
-기존 tracking OID에서 새 OID로 fast-forward할 수 있으면 갱신한다. 원격 이력이 재작성된 경우에는 대응 fetch refspec의 `+`가 있을 때 갱신한다. `+`가 없으면 오류를 반환한다. 같은 destination의 중복 매핑은 하나로 취급하고, 중복된 모든 refspec에 `+`가 있을 때 이력 재작성을 허용한다. 매핑이 없는 upstream은 FETCH_HEAD 기반의 기존 동기화·충돌 처리 정책을 따른다.
+Git Many Manager updates the tracking ref when the new OID is a fast-forward from the current tracking OID. A rewritten upstream requires `+` on the matching fetch refspec; otherwise, the update returns an error. Duplicate mappings to the same destination count as one mapping, and every duplicate must carry `+` to allow the rewritten history. An upstream with no mapping continues to use `FETCH_HEAD` for sync and conflict resolution.
 
-전송 전 관측한 ref 값과 매핑을 갱신 시 다시 확인하고 compare-and-swap으로 ref를 기록한다. 전송 중 관측한 ref OID 또는 매핑이 달라지면 오류를 반환한다. symbolic ref는 전송 전후 검사에서 거부한다. 최종 검사와 CAS 사이에 같은 OID의 symbolic ref로 교체되는 경우 Git의 OID 기반 CAS가 해당 ref를 direct ref로 바꿀 수 있다. `--no-deref`를 적용하므로 symbolic target의 작업 브랜치 OID는 유지된다. fetch 실패 시 로컬 동기화를 진행하지 않는다. 원격 push가 완료된 뒤 로컬 tracking 갱신이 실패하면 진단에 원격 게시 완료와 로컬 갱신 실패를 함께 표시한다. 해당 진단을 확인한 뒤 refspec과 현재 ref 값을 점검하고 다시 동기화한다.
+Before writing the ref, Git Many Manager checks the OID and mapping again against the values observed before transfer. It writes the ref with compare-and-swap and returns an error if the observed OID or mapping changed during transfer. The pre-transfer and post-transfer checks reject symbolic refs. If a ref changes to a symbolic ref with the same OID after the final check, Git's OID-based compare-and-swap can replace it with a direct ref. The `--no-deref` option preserves the branch OID at the symbolic ref's target.
 
-FETCH_HEAD 검증과 submodule 게시 검증은 이 정책과 함께 적용한다.
+Local sync proceeds only after a successful fetch. If the remote push succeeds and the local tracking update fails, the diagnostic reports both outcomes. Check the refspec and current ref value, then run sync again.
+
+The checks for the `FETCH_HEAD` commit and for remote availability of submodule commits also apply.

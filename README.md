@@ -7,29 +7,29 @@ Git Many Manager is a Rust CLI daemon that synchronizes multiple Git working tre
 ## Use Cases
 
 - Keep multiple working trees in sync with their upstream branches at different intervals.
-- Capture changes in working trees where automatic commits are allowed, while reviewing conflict-resolution commits before pushing them.
+- Capture local changes in scheduled snapshots and keep working trees in sync when upstream and local edits diverge.
 - Sync initialized submodules before updating their parent repositories to reference commits already published upstream.
 
 ## Features
 
-- Use `daemon` for scheduled syncs or `sync PATH` for an immediate, one-off sync. Run `status --json` to see registered repositories and pending approvals.
+- Use `daemon` for scheduled syncs or `sync PATH` for an immediate, one-off sync. Run `status --json` to inspect registrations and recovery progress.
 - Commit a snapshot when there are local changes, then fast-forward or merge with upstream. Automatic snapshot and merge commits record `Sync-Time` and `Sync-Trigger`.
-- Use `hermes` or `omp` to resolve text conflicts. With `--auto-push false`, conflict-resolution commits wait for `approve PATH` before being pushed. Routine syncs still push normally.
+- Resolve supported text conflicts with Hermes or Oh My Pi (OMP) and push the verified result.
 - Process initialized submodules deepest first. Before pushing a parent's gitlink update, verify that the child commit is on the designated remote branch.
 - Spread out first runs, add jitter, back off after failures, and limit fetches per host to avoid bursts of requests.
-- Record operations in JSONL logs and rotate them by size. Optionally send Discord webhook notifications for sync failures, blocked syncs, pending approvals, and resolved conflicts.
+- Record operations in JSONL logs and rotate them by size. Optionally send Discord webhook notifications for sync failures, integration retries, and resolved conflicts.
 
-## Recovery
+## Automatic Recovery
 
-Use `status --json` to inspect `state`, `pending_commit`, and `pending_module`. After an interrupted integration, `resume PATH` checks the recorded target, merge parents and current Git state: a verified aborted merge can resume, while a completed merge is held for review. Inspect the exact commit and module before `approve PATH`. Approval is recorded before push; if interrupted, retry `approve` to check the remote and finish without repeating an already completed push. A diverged remote requires manual investigation and reconciliation.
+`daemon` and `sync ROOT` share the same recovery path. The next run reads the recorded operation, checks its target and commit history, and picks up where it stopped. Text conflicts are sent to the resolver; the manager checks its result before committing and pushing. If upstream moves, the manager reconciles the new tip and retries. Scheduled attempts use backoff after a failure.
 
-Legacy interrupted or blocked states lack sufficient evidence and remain held even after a manual abort. An interrupted snapshot can resume only when its recorded tree and commit message, parent, target and clean worktree match; older snapshots without that evidence require manual inspection. Preserve the state file and inspect root and submodule HEADs, Git operations, and remote refs; do not clear a hold merely because no merge is in progress. Invalid state or a changed target also stops recovery. Approval fails closed if the fetch and push endpoints report different branch OIDs.
+For registered submodules that detach, sync can restore the tracked branch or attach an eligible detached checkout to its verified upstream. The child is published before the parent records its gitlink. A clean detached checkout pinned to its parent can continue in read-only mode. `status --json` identifies recovery in progress and its module. The operation log records the cause of each failed attempt.
 
-Legacy pending records without a target remain visible but `approve` no longer infers the original target from the current registration. Stop all manager processes and preserve backups of the registry and state. Independently verify the original remote, branch, endpoint, module and exact commit against trusted historical evidence before any manual migration; current registration alone cannot prove the original target. There is no automatic migration command. If the original target cannot be established, keep the hold and handle the repository manually without clearing it or enabling automatic sync.
+Run the daemon under an account with access to the registered upstreams and a configured `hermes` or `omp` installation. Use `--agent` to select the resolver and `--agent-bin` to set its absolute path. Keep credentials for Git and the selected resolver available to the service account.
 
 ## Installation
 
-Prebuilt binaries are not distributed. Install Rust and Cargo, then build from source:
+Install Rust and Cargo, then build from source:
 
 ```sh
 git clone https://github.com/miyu4u/git-many-manager.git
@@ -46,11 +46,12 @@ Replace `/path/to/work-tree` with the actual working tree path:
 
 ```sh
 git-many-manager add /path/to/work-tree --interval 300
-git-many-manager status
+git-many-manager status --json
+git-many-manager sync /path/to/work-tree
 git-many-manager daemon
 ```
 
-`daemon` runs in the foreground. To start it automatically at login or boot, see the [macOS LaunchAgent](contrib/launchd/org.example.git-many-manager.plist.example), [systemd](contrib/systemd/git-many-manager.service), and [OpenRC](contrib/openrc/git-many-manager) examples.
+`daemon` runs in the foreground. To start it automatically at login or boot, see the [macOS LaunchAgent](contrib/launchd/org.example.git-many-manager.plist.example) ([operation and restart checks](docs/launchd.md)), [systemd](contrib/systemd/git-many-manager.service), and [OpenRC](contrib/openrc/git-many-manager) examples.
 
 ## Configuration
 
@@ -71,6 +72,31 @@ Put runtime settings in `config.json` in the state directory. If the file or any
 | `scheduler.backoff_max_secs` | `900` | Maximum backoff in seconds. Backoff doubles after consecutive failures up to this limit. |
 | `fetch.min_interval_ms` | `4000` | Minimum time between the starts of network fetches to the same host, in milliseconds. Set to `0` to disable the interval limit. |
 | `fetch.max_concurrent` | `2` | Maximum number of concurrent fetches to the same host. Accepts values from `1` to `8`. |
+
+### Optional Hermes commit messages
+
+Add `commit_message` to generate messages for new snapshot, merge, and reconciliation commits:
+
+```json
+{
+  "commit_message": {
+    "harness": "hermes",
+    "provider": "openai-codex",
+    "model": "your-model-id:low",
+    "python": "/opt/hermes/venv/bin/python",
+    "hermes_install": "/opt/hermes",
+    "hermes_home": "/var/lib/git-many-manager/hermes-message",
+    "timeout_secs": 20,
+    "public_paths": {"1": ["docs/guide.md"]}
+  }
+}
+```
+
+Use a Hermes installation with its Python dependencies ready and a dedicated Hermes data directory with provider credentials. Replace `your-model-id` with an ID available to your provider account. The `:low` suffix sets the reasoning effort. Omit the `:effort` suffix to use the provider default. The optional timeout is 1–120 seconds and defaults to 20. `public_paths` uses exact worktree paths relative to the registered root, keyed by the numeric registration ID. For attached submodules, include the submodule prefix. By default the provider receives only change kinds, counts, and line statistics. Configured paths must meet the path format and name filters. The request carries up to 16 paths and 8 KiB in total.
+
+The Hermes driver uses the installation's auxiliary text client. It builds the request from the change summary and the configured paths. Git Many Manager uses built-in commit messages when the setting is omitted or generation fails. The operation log records the fallback reason. Generation runs only when Git Many Manager prepares a new commit for one of the operations above.
+
+### Default configuration
 
 This `config.json` example shows the defaults:
 
@@ -96,9 +122,14 @@ This `config.json` example shows the defaults:
 }
 ```
 
-Use `add` options to set the sync interval and policies for each repository: `--interval SECONDS` sets the interval, `--agent hermes|omp` selects the conflict-resolution agent, and `--auto-push true|false` controls whether conflict-resolution commits are pushed automatically. Registration settings are stored in `registry.json`.
+Set the repository interval with `add --interval SECONDS`. Set `--agent hermes` or `--agent omp` to select the conflict resolver. Registration settings are stored in `registry.json`.
 
 For Discord notifications, add `DISCORD_WEBHOOK_URL=YOUR_WEBHOOK_URL` to `.env` in the state directory and set the file permissions to `0600`. To use different channels for different repositories, select the variable name with `add --webhook-env NAME`. A variable set in the process environment takes precedence over one with the same name in `.env`.
+
+## Operations Guides
+
+- [Upstream tracking refs](docs/tracking-refs.md): refspec mapping and ref updates after fetch and push. If a `pre-push` hook distinguishes remotes, use its second argument, the push URL. Git Many Manager supplies a temporary name as the first argument.
+- [Daemon shutdown and restart](docs/shutdown.ko.md): `SIGINT` and `SIGTERM` stop new work and give running workers a shared 30-second grace period.
 
 ## Removal and Limitations
 
@@ -111,8 +142,8 @@ For Discord notifications, add `DISCORD_WEBHOOK_URL=YOUR_WEBHOOK_URL` to `.env` 
 
 - macOS is the primary target. Linux service examples are also provided.
 - Automatic commits are unsigned. They use `git add -A` to include non-ignored new files and modifications or deletions of tracked files. Before registering a working tree, check compatibility with any signing requirements and review tracked files and ignore rules.
-- Conflict-resolution agents receive a copy of the conflicting text. Agent file-tool restrictions do not provide an OS sandbox. Use agents you trust and register only working trees whose conflict contents you can share with the agent and model provider.
-- Submodules that need write access require a local branch with an upstream. Detached submodules are read-only. Resolve gitlink conflicts and apply `.gitmodules` changes manually. Automatic processing is limited to 32 levels of recursion, 1,024 submodules, and 256 unpublished commits per repository that contains submodules.
+- Conflict resolution sends the conflicting text to the configured agent. Commit-message generation uses the separate change summary described above.
+- Submodule publishing uses a local branch with an upstream. Automatic processing covers registered topology, up to 32 levels of recursion, 1,024 submodules, and 256 unpublished commits per repository that contains submodules.
 - Network fetch limits apply to CLI and daemon processes sharing the same state directory. There is no aggregate fetch limit across devices.
 
 ## License
