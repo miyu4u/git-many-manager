@@ -19,7 +19,9 @@ fn assert_fixture_paths(f: &Fixture) {
 fn state_path(f: &Fixture) -> PathBuf {
     let path = f.tmp.path().join("state/repo-1.json");
     assert!(
-        path.canonicalize()
+        path.parent()
+            .unwrap()
+            .canonicalize()
             .unwrap()
             .starts_with(f.tmp.path().canonicalize().unwrap())
     );
@@ -48,9 +50,7 @@ fn assert_preserved(f: &Fixture, before: &[String; 3], hold: &Value, leaf_head: 
 pub(super) fn interrupted_clean_merge() -> (Fixture, [String; 3], String) {
     let f = Fixture::new();
     assert_fixture_paths(&f);
-    let mut args = f.add_args().to_vec();
-    args.extend(["--auto-push", "false"]);
-    checked(f.cli(&args), &args);
+    f.register();
     let peer = f.tmp.path().join("clean-merge-peer");
     clone_into(&f.leaf_remote, &peer);
     fs::write(peer.join("remote-only"), "remote\n").unwrap();
@@ -79,56 +79,39 @@ pub(super) fn interrupted_clean_merge() -> (Fixture, [String; 3], String) {
     (f, before, merged)
 }
 
-#[test_case((); "자식의 승인 대기 뒤 HEAD가 바뀌면 원격과 보류를 보존하고 기록 OID 복구 뒤 승인한다")]
+#[test_case((); "자식 HEAD가 바뀌면 원격을 유지하고 기록이 다시 일치하면 게시한다")]
 fn changed_pending_leaf_head_preserves_hold_and_all_ancestors(_: ()) {
     let f = Fixture::new();
-    assert_fixture_paths(&f);
-    let script = f.tmp.path().join("resolver-changed-head");
-    fs::write(&script, "#!/bin/sh\nprintf 'resolved\\n' > base\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut args = f.add_args().to_vec();
-    args.extend([
-        "--agent",
-        "omp",
-        "--agent-bin",
-        path_str(&script),
-        "--auto-push",
-        "false",
-    ]);
-    checked(f.cli(&args), &args);
-    let peer = f.tmp.path().join("changed-head-peer");
-    clone_into(&f.leaf_remote, &peer);
-    fs::write(peer.join("base"), "remote edit\n").unwrap();
-    git(&peer, &["commit", "-am", "remote edit"]);
-    git(&peer, &["push"]);
+    f.register();
     let before = f.remote_tips();
-    fs::write(f.leaf.join("base"), "local edit\n").unwrap();
-    f.sync();
-    let pending = tip(&f.leaf, "HEAD");
-    let hold = state(&f)["hold"].clone();
-    assert_eq!(f.status()[0]["pending_module"], "mid/leaf");
-    assert_eq!(f.status()[0]["pending_commit"], pending);
     git(
         &f.leaf,
-        &["commit", "--allow-empty", "-m", "external head change"],
+        &["commit", "--allow-empty", "-m", "recorded snapshot"],
     );
+    let pending = tip(&f.leaf, "HEAD");
+    let registry: Value =
+        serde_json::from_slice(&fs::read(f.tmp.path().join("state/registry.json")).unwrap())
+            .unwrap();
+    let target = registry["repos"][0]["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"] == "mid/leaf")
+        .unwrap()["target"]
+        .clone();
+    let hold = serde_json::json!({"state":"pending", "commit":pending, "module":"mid/leaf", "target":target});
+    fs::write(
+        state_path(&f),
+        serde_json::to_vec(&serde_json::json!({"hold":hold})).unwrap(),
+    )
+    .unwrap();
+    git(&f.leaf, &["commit", "--allow-empty", "-m", "changed HEAD"]);
     let changed = tip(&f.leaf, "HEAD");
-    assert_ne!(changed, pending);
-    let bytes = fs::read(state_path(&f)).unwrap();
-    assert!(!f.cli(&["approve", path_str(&f.root)]).status.success());
-    assert_eq!(fs::read(state_path(&f)).unwrap(), bytes);
+    let recorded = fs::read(state_path(&f)).unwrap();
+    f.assert_sync_refused();
+    assert_eq!(fs::read(state_path(&f)).unwrap(), recorded);
     assert_preserved(&f, &before, &hold, &changed);
-    f.sync();
-    assert_preserved(&f, &before, &hold, &changed);
-    assert_eq!(f.status()[0]["pending_module"], "mid/leaf");
-    assert_eq!(f.status()[0]["pending_commit"], pending);
-    // 빈 커밋만 추가했으므로 soft reset으로 fixture 작업 트리를 보존한다.
     git(&f.leaf, &["reset", "--soft", &pending]);
-    checked(f.cli(&["approve", path_str(&f.root)]), &["approve"]);
-    assert_eq!(
-        f.remote_tips(),
-        [before[0].clone(), before[1].clone(), pending.clone()]
-    );
     f.sync();
     let [root, mid, leaf] = f.remote_tips();
     assert_eq!(leaf, pending);
@@ -153,14 +136,9 @@ fn mismatched_leaf_clean_merge_evidence_preserves_hold_and_all_ancestors(case: &
     }
     fs::write(state_path(&f), serde_json::to_vec(&entry).unwrap()).unwrap();
     let hold = entry["hold"].clone();
-    let bytes = fs::read(state_path(&f)).unwrap();
-    assert!(
-        !f.cli(&["resume", path_str(&f.root)]).status.success(),
-        "{case}"
-    );
-    assert_eq!(fs::read(state_path(&f)).unwrap(), bytes, "{case}");
-    assert_preserved(&f, &before, &hold, &merged);
-    f.sync();
+    let out = f.cli(&["sync", path_str(&f.root)]);
+    assert!(!out.status.success(), "{case}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("recovery:"));
     assert_preserved(&f, &before, &hold, &merged);
     assert_eq!(f.status()[0]["state"], "interrupted_integration");
 }

@@ -19,7 +19,7 @@ mod rebase_tests;
 #[path = "conflict.spec.rs"]
 mod tests;
 
-/// 미병합 인덱스를 안전한 경로별 공통 조상·현재·수신 객체로 해석한다.
+/// 미병합 인덱스를 경로별 공통 조상·현재·수신 객체로 해석한다.
 fn conflict_entries(index: &[u8]) -> Result<BTreeMap<&str, [Option<&str>; 3]>, String> {
     let index = std::str::from_utf8(index).map_err(|_| "resolve: conflict paths must be UTF-8")?;
     let mut files = BTreeMap::new();
@@ -195,8 +195,8 @@ fn agent_executable(repo: &Repo, kind: &str) -> Result<PathBuf, String> {
 /// 격리된 임시 작업 공간에서 에이전트로 충돌을 해결하고 검증된 내용만 스테이징한다.
 ///
 /// # Errors
-/// 충돌 입력이나 파일이 안전하지 않거나, 에이전트 실행과 결과 검증 또는 Git 작업이 실패하면 오류를 반환한다.
-pub(super) fn resolve_conflicts(
+/// 충돌 입력, 파일 형식, 에이전트 실행, 결과 검사 또는 Git 작업 오류를 반환한다.
+pub(crate) fn resolve_conflicts(
     repo: &Repo,
     root: &Path,
     index: &[u8],
@@ -209,8 +209,7 @@ pub(super) fn resolve_conflicts(
     })
 }
 
-/// Rebase ownership is established by the caller; detached HEAD must not be
-/// validated using the merge-specific registered-branch checks.
+/// 재배치 중인 파일을 수정하기 전후에 호출자가 기록된 Git 상태를 대조한다.
 pub(crate) fn resolve_rebase_conflicts(
     repo: &Repo,
     root: &Path,
@@ -229,11 +228,16 @@ fn resolve_with_verify(
     index: &[u8],
     verify: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let kind = repo
-        .agent
-        .as_deref()
-        .ok_or("resolve: no agent configured")?;
-    let executable = agent_executable(repo, kind)?;
+    let (kind, executable) = if let Some(kind) = repo.agent.as_deref() {
+        (kind, agent_executable(repo, kind)?)
+    } else if repo.agent_bin.is_none() {
+        ["hermes", "omp"]
+            .into_iter()
+            .find_map(|kind| agent_executable(repo, kind).ok().map(|path| (kind, path)))
+            .ok_or("resolve: no agent configured or available in PATH")?
+    } else {
+        return Err("resolve: no agent configured".into());
+    };
     let entries = conflict_entries(index)?;
     let sizes = marker_sizes(root, entries.keys().copied())?;
     let workspace = tempfile::tempdir().map_err(|_| "resolve: could not create agent workspace")?;

@@ -22,7 +22,7 @@ impl CommitNote {
     /// 등록 정책과 실행 원인을 구성하며 저장소 경로, 원격 URL, 비밀값은 기록하지 않는다.
     pub(crate) fn new(trigger: Trigger, repo: &Repo, scheduler: SchedulerConfig) -> Self {
         let interval = repo.interval;
-        let auto_push = repo.auto_push;
+
         let jitter = if scheduler.jitter_enabled {
             scheduler.jitter_max_secs
         } else {
@@ -43,9 +43,7 @@ impl CommitNote {
             ),
         };
         Self {
-            policy: format!(
-                "{detail}\nInterval-Seconds: {interval}\nConflict-Auto-Push: {auto_push}"
-            ),
+            policy: format!("{detail}\nInterval-Seconds: {interval}"),
         }
     }
 

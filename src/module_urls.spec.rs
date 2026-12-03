@@ -77,7 +77,7 @@ fn rewrite_prefers_longest_prefix_and_rejects_conflicting_ties(_: ()) {
     );
 }
 
-// 안전하지 않은 주소를 거부하고 오류에 입력값을 노출하지 않는지 확인한다.
+// 지원 범위 밖의 주소를 거부하고 오류에 입력값을 노출하지 않는지 확인한다.
 #[test_case((); "허용하지 않는 원격 주소를 거부하고 오류에 입력값을 노출하지 않는다")]
 fn unsafe_endpoints_fail_without_echoing_the_input(_: ()) {
     for url in [

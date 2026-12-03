@@ -169,17 +169,10 @@ fn default_webhook_env_file_process_precedence_and_repo_override_use_loopback() 
 }
 
 #[test]
-fn newest_event_replaces_failed_delivery_and_retries_while_on_hold() {
+fn newest_event_replaces_failed_delivery_and_retries_on_next_sync() {
     let f = Fixture::new();
     let script = f.script();
-    f.add(&[
-        "--agent",
-        "omp",
-        "--agent-bin",
-        script.to_str().unwrap(),
-        "--auto-push",
-        "false",
-    ]);
+    f.add(&["--agent", "omp", "--agent-bin", script.to_str().unwrap()]);
     let state_dir = f.tmp.path().join("state");
     let env_file = state_dir.join(".env");
     let invalid = "http://example.invalid/private-token";
@@ -219,16 +212,19 @@ fn newest_event_replaces_failed_delivery_and_retries_while_on_hold() {
     fs::write(&env_file, format!("DISCORD_WEBHOOK_URL={url}\n")).unwrap();
     let outcome = f.output(&["sync", f.local.to_str().unwrap()]);
     assert!(outcome.status.success());
-    assert_eq!(String::from_utf8_lossy(&outcome.stdout).trim(), "pending");
+    assert_eq!(
+        String::from_utf8_lossy(&outcome.stdout).trim(),
+        "conflict_resolved"
+    );
     assert!(String::from_utf8_lossy(&outcome.stderr).contains("HTTP 503"));
-    assert_message(request, "approval_required");
-    assert_eq!(state(&f)["pending_event"], "approval_required");
-    assert_eq!(git(&f.remote, &["show", "main:shared"]), "remote");
+    assert_message(request, "conflict_resolved");
+    assert_eq!(state(&f)["pending_event"], "conflict_resolved");
+    assert_eq!(git(&f.remote, &["show", "main:shared"]), "merged");
 
     let (url, request) = receiver("204 No Content");
     fs::write(&env_file, format!("DISCORD_WEBHOOK_URL={url}\n")).unwrap();
-    assert_eq!(f.sync().trim(), "pending");
-    assert_message(request, "approval_required");
+    f.sync();
+    assert_message(request, "conflict_resolved");
     assert!(state(&f)["pending_event"].is_null());
-    assert_eq!(git(&f.remote, &["show", "main:shared"]), "remote");
+    assert_eq!(git(&f.remote, &["show", "main:shared"]), "merged");
 }

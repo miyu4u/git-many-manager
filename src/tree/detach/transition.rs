@@ -1,26 +1,26 @@
 use super::{
-    Plan,
+    Plan, attaches_in_place,
     inspect::{self, CONFIG, Local},
 };
 use crate::git;
 use std::path::Path;
 
-/// 각 쓰기 직전 브랜치, 작업 트리와 검토된 커밋을 다시 대조한다.
+/// 각 쓰기 직전 브랜치, 작업 트리와 기록된 커밋을 다시 대조한다.
 fn ready(root: &Path, plan: &Plan, attached: bool) -> Result<Local, String> {
     git::idle(root)?;
     inspect::available(root, attached)?;
     let work = inspect::work(root)?;
-    if !work.is_empty() {
-        return Err(format!("worktree changed:\n{work}"));
+    if !work.is_empty() && !attaches_in_place(&plan.start, &plan.result) {
+        return Err(format!("worktree contains local changes:\n{work}"));
     }
     let now = Local::read(root)?;
     if !now.matches_transition(&plan.start, &plan.result, attached) {
-        return Err("HEAD, local main or upstream changed".into());
+        return Err("HEAD, local main or upstream changed during checkout".into());
     }
     Ok(now)
 }
 
-/// 기존 main으로 잠시 이동해도 검토한 detached 커밋이 GC되지 않게 직접 참조를 고정한다.
+/// 기존 main으로 잠시 이동해도 기록한 detached 커밋이 GC되지 않게 직접 참조를 고정한다.
 fn protect(root: &Path, guard: &str, plan: &Plan) -> Result<(), String> {
     match inspect::direct_ref(root, guard)? {
         Some(id) if id == plan.start.head => Ok(()),
@@ -61,7 +61,7 @@ fn verify_switched_source(root: &Path, expected: &str) -> Result<(), String> {
         .strip_prefix("checkout: moving from ")
         .and_then(|s| s.strip_suffix(" to main"))
         .filter(|s| git::oid(s))
-        .ok_or("cannot verify the detached checkout source")?;
+        .ok_or("cannot verify the detached checkout source from HEAD reflog")?;
     if actual != expected {
         let reference = format!("refs/git-many-manager/preserved/{actual}");
         match inspect::direct_ref(root, &reference)? {
@@ -81,7 +81,7 @@ fn verify_switched_source(root: &Path, expected: &str) -> Result<(), String> {
             }
             Some(_) => {
                 return Err(format!(
-                    "{reference} points to a different commit than {actual}"
+                    "{reference} exists at a different OID from {actual}"
                 ));
             }
         }
@@ -123,11 +123,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
         } else {
             args.push("main");
         }
-        git::git(
-            root,
-            "safe main checkout (inspect ignored files and other worktrees on refusal)",
-            &args,
-        )?;
+        git::git(root, "checkout main for recovery", &args)?;
     }
     verify_switched_source(root, &plan.start.head)?;
     if ready(root, plan, true)?.head != plan.result {
@@ -136,7 +132,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
         }
         git::git(
             root,
-            "fast-forward recorded main (inspect ignored files on refusal)",
+            "fast-forward main to the recorded OID",
             &[
                 "-c",
                 "branch.main.mergeOptions=",
@@ -150,7 +146,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
         )?;
     }
     if ready(root, plan, true)?.head != plan.result {
-        return Err("main did not reach the recorded commit".into());
+        return Err("main differs from the recorded commit after checkout".into());
     }
     Ok(())
 }
@@ -159,7 +155,7 @@ pub(super) fn apply(root: &Path, guard: &str, plan: &Plan, attached: bool) -> Re
 pub(super) fn release(root: &Path, guard: &str, plan: &Plan) -> Result<(), String> {
     if let Some(id) = inspect::direct_ref(root, guard)? {
         if id != plan.start.head {
-            return Err("recovery ref changed; leave it intact and inspect manually".into());
+            return Err("recovery ref changed during checkout".into());
         }
         git::git(
             root,

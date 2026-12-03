@@ -1,11 +1,11 @@
 mod detach;
 mod reconcile;
 mod recovery;
-pub(crate) use detach::{Plan as DetachPlan, recover_and_publish};
-pub(crate) use reconcile::reconcile;
+pub(crate) use detach::Plan as DetachPlan;
+pub(crate) use detach::repair_detached;
 pub(crate) use recovery::verify_commit;
 mod scope;
-pub(crate) use recovery::{approve, resume};
+pub(crate) use recovery::{publish_or_reconcile, retry_integration};
 
 pub(crate) use scope::Scope;
 
@@ -150,9 +150,7 @@ fn detached_clean(root: &Path) -> Result<(), String> {
         ],
     )?;
     if !state.is_empty() {
-        return Err(
-            "detached submodule has local changes; attach a branch or clean it manually".into(),
-        );
+        return Err("detached submodule contains uncommitted changes".into());
     }
     Ok(())
 }
@@ -164,24 +162,22 @@ fn at(path: &Path, result: Result<(), String>) -> Result<(), String> {
 
 /// 등록된 토폴로지, 원격 주소와 선언 파일이 현재 상태와 일치하는지 확인한다.
 fn inventory(store: &Store, repo: &Repo) -> Result<(), String> {
+    retry_inventory(store, repo, None)
+}
+
+/// 등록 구성을 검증하며 기록된 통합 대상에서만 진행 중인 작업을 허용한다.
+fn retry_inventory(store: &Store, repo: &Repo, active: Option<&Path>) -> Result<(), String> {
     git::validate(repo)?;
-    git::idle(&repo.path)?;
     if submodules::discover(&repo.path)? != repo.modules {
-        return Err("submodule topology, checked-out branch or remote changed; review and re-register the root".into());
+        return Err(
+            "submodule topology, checked-out branch or remote differs from the registration".into(),
+        );
     }
-    inventory_manifests(store, repo)
+    manifest_inventory(store, repo, active)
 }
 
-/// 등록된 루트와 자식의 원격 URL 및 HEAD·인덱스·작업 트리 선언 파일을 대조한다.
-fn inventory_manifests(store: &Store, repo: &Repo) -> Result<(), String> {
-    inventory_for_operation(store, repo, None)
-}
-
-fn inventory_for_operation(
-    store: &Store,
-    repo: &Repo,
-    running_module: Option<&Path>,
-) -> Result<(), String> {
+/// 등록된 원격의 주소와 작업 트리 선언을 대조하고 지정된 진행 작업을 허용한다.
+fn manifest_inventory(store: &Store, repo: &Repo, active: Option<&Path>) -> Result<(), String> {
     verify_urls(&repo.path, &repo.target, &repo.modules)?;
     for prefix in
         std::iter::once(Path::new("")).chain(repo.modules.iter().map(|m| m.path.as_path()))
@@ -192,7 +188,7 @@ fn inventory_for_operation(
             prefix,
         };
         let root = scope.root();
-        if running_module != Some(prefix) {
+        if active != Some(prefix) {
             git::idle(&root)?;
         }
         scope.check_schema(&schema(&root, "HEAD")?)?;
@@ -211,7 +207,7 @@ fn inventory_for_operation(
         )?
         .is_empty()
         {
-            return Err("submodule manifest has local changes; review it manually".into());
+            return Err("submodule manifest differs from registered contents".into());
         }
     }
     Ok(())

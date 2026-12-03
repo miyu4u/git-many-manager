@@ -1,82 +1,6 @@
 use super::*;
 
 #[test]
-fn killed_leaf_approval_before_and_after_push_is_idempotent() {
-    for after in [false, true] {
-        let f = Fixture::new();
-        let script = f.tmp.path().join("resolver-approval-crash");
-        fs::write(&script, "#!/bin/sh\nprintf 'resolved\\n' > base\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut args = f.add_args().to_vec();
-        args.extend([
-            "--agent",
-            "omp",
-            "--agent-bin",
-            path_str(&script),
-            "--auto-push",
-            "false",
-        ]);
-        checked(f.cli(&args), &args);
-        let before = f.remote_tips();
-        let external = f.tmp.path().join("approval-peer");
-        clone_into(&f.leaf_remote, &external);
-        fs::write(external.join("base"), "remote edit\n").unwrap();
-        git(&external, &["commit", "-am", "remote edit"]);
-        git(&external, &["push"]);
-        let incoming = tip(&external, "HEAD");
-        fs::write(f.leaf.join("base"), "local edit\n").unwrap();
-        f.sync();
-        let pending = tip(&f.leaf, "HEAD");
-        let dir = PathBuf::from(git(&f.leaf, &["rev-parse", "--absolute-git-dir"]));
-        let pre = dir.join("hooks/pre-push");
-        let post = f.leaf_remote.join("hooks/post-receive");
-        let pid = f.tmp.path().join("approval-pid");
-        let pre_script = if after {
-            format!("#!/bin/sh\nps -o ppid= -p $PPID > '{}'\n", pid.display())
-        } else {
-            "#!/bin/sh\nkill -KILL $(ps -o ppid= -p $PPID)\nexit 1\n".into()
-        };
-        fs::write(&pre, pre_script).unwrap();
-        fs::set_permissions(&pre, fs::Permissions::from_mode(0o700)).unwrap();
-        if after {
-            fs::write(
-                &post,
-                format!("#!/bin/sh\nkill -KILL $(cat '{}')\n", pid.display()),
-            )
-            .unwrap();
-            fs::set_permissions(&post, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        assert!(!f.cli(&["approve", path_str(&f.root)]).status.success());
-        assert_eq!(
-            f.remote_tips(),
-            [
-                before[0].clone(),
-                before[1].clone(),
-                if after { pending.clone() } else { incoming }
-            ]
-        );
-        let row = f.status().remove(0);
-        assert_eq!(row["pending_module"], "mid/leaf");
-        assert_eq!(row["pending_commit"], pending);
-        if after {
-            fs::write(&pre, "#!/bin/sh\nexit 55\n").unwrap();
-        } else {
-            fs::remove_file(&pre).unwrap();
-        }
-        checked(f.cli(&["approve", path_str(&f.root)]), &["approve"]);
-        assert_eq!(
-            f.remote_tips(),
-            [before[0].clone(), before[1].clone(), pending.clone()]
-        );
-        f.sync();
-        let [root, mid, leaf] = f.remote_tips();
-        assert_eq!(leaf, pending);
-        assert_gitlink(&f.mid_remote, &mid, "leaf", &leaf);
-        assert_gitlink(&f.root_remote, &root, "mid", &mid);
-    }
-}
-
-#[test]
 fn sync_pushes_an_attached_leaf_then_both_ancestor_gitlinks() {
     let f = Fixture::new();
     f.register();
@@ -177,7 +101,7 @@ fn rejected_leaf_push_leaves_both_ancestors_unchanged_until_retry() {
     );
     assert_eq!(f.remote_tips(), before);
     f.assert_parents_unchanged(&before[0], &before[1]);
-    assert!(!f.cli(&["approve", path_str(&f.root)]).status.success());
+    assert!(!f.cli(&["sync", path_str(&f.root)]).status.success());
     assert_eq!(f.remote_tips(), before);
 
     fs::remove_file(hook).unwrap();
@@ -215,7 +139,7 @@ fn clean_detached_leaf_at_the_recorded_gitlink_does_not_block_sync() {
 }
 
 #[test]
-fn dirty_detached_leaf_fails_closed_without_consuming_its_edits() {
+fn dirty_detached_leaf_at_main_is_snapshotted_and_published() {
     let f = Fixture::new();
     let before = f.remote_tips();
     git(&f.leaf, &["switch", "--detach", &before[2]]);
@@ -224,12 +148,15 @@ fn dirty_detached_leaf_fails_closed_without_consuming_its_edits() {
     fs::write(&edited, "detached edit\n").unwrap();
     fs::write(f.root.join("root-file"), "root change\n").unwrap();
 
-    f.assert_sync_refused();
+    f.sync();
 
-    assert_eq!(f.remote_tips(), before);
-    f.assert_parents_unchanged(&before[0], &before[1]);
-    assert_eq!(tip(&f.leaf, "HEAD"), before[2]);
-    assert_eq!(git(&f.leaf, &["status", "--porcelain"]), " M base".trim());
+    let [root, mid, leaf] = f.remote_tips();
+    assert_ne!(leaf, before[2]);
+    assert_eq!(tip(&f.leaf, "HEAD"), leaf);
+    assert_eq!(git(&f.leaf, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(git(&f.leaf_remote, &["show", "main:base"]), "detached edit");
+    assert_gitlink(&f.mid_remote, &mid, "leaf", &leaf);
+    assert_gitlink(&f.root_remote, &root, "mid", &mid);
     assert_eq!(fs::read_to_string(edited).unwrap(), "detached edit\n");
 }
 

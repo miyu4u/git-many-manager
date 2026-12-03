@@ -34,7 +34,7 @@ pub(super) fn lock_repo(store: &Store, id: u64) -> Result<std::fs::File, String>
 pub(super) fn state_name(hold: &Option<Hold>) -> &'static str {
     match hold {
         Some(Hold::Detach { .. }) => "recovering_detached",
-        Some(Hold::Pending { .. } | Hold::Approved { .. }) => SYNC_PENDING,
+        Some(Hold::Pending { .. } | Hold::Publishing { .. }) => SYNC_PENDING,
         Some(Hold::Active { operation }) => {
             if operation.blocked {
                 "blocked"
@@ -49,12 +49,15 @@ pub(super) fn state_name(hold: &Option<Hold>) -> &'static str {
 }
 
 /// 등록된 저장소를 잠그고 한 번 동기화한 뒤 결과를 저장한다.
-/// 복구 대기 중인 저장소는 Git 작업 없이 알림을 재시도하고 현재 상태를 반환한다.
+/// 자동 게시 저장소의 복구가 남아 있으면 증거를 검사하고 현재 실행에서 이어간다.
 ///
 /// # Errors
 /// 잠금, 등록 조회, Git 작업 또는 상태 저장에 실패하면 오류를 반환한다.
 /// 웹훅 전송 실패 자체는 로그에 기록하고 대기 이벤트를 보존한다.
 pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'static str, String> {
+    let log = store.logger();
+    log.info(format_args!("repo-{id}: sync started"));
+    tree::repair_detached(store, id)?;
     let _guard = lock_repo(store, id)?;
     let repo = store
         .registry()?
@@ -62,52 +65,20 @@ pub(super) fn sync_one(store: &Store, id: u64, trigger: Trigger) -> Result<&'sta
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("repository was removed")?;
-    sync_locked(store, repo, trigger, false)
-}
-
-/// 저장소 잠금을 이미 보유한 호출자의 동기화 사이클을 실행한다.
-pub(crate) fn sync_locked(
-    store: &Store,
-    mut repo: Repo,
-    trigger: Trigger,
-    publish_this_cycle: bool,
-) -> Result<&'static str, String> {
-    let id = repo.id;
-    let log = store.logger();
-    log.info(format_args!("repo-{id}: sync started"));
-    repo.auto_push |= publish_this_cycle;
     let mut entry = store.entry(id)?;
-    if entry.hold.is_some() {
-        let target = prepare_delivery(store, &repo, &mut entry, None);
-        deliver_event(store, &repo, &mut entry, target)?;
-        let outcome = state_name(&entry.hold);
-        log.info(format_args!("repo-{id}: sync held ({outcome})"));
-        return Ok(outcome);
-    }
+
     let prior = entry.last.clone();
     let note = CommitNote::new(trigger, &repo, store.scheduler_config());
     let mut state_write_failed = false;
-    let mut attempt = 0;
-    let result = loop {
-        let result = tree::sync(store, &repo, &note, |hold| {
-            entry.hold = hold;
-            let saved = store.save_entry(id, &entry);
-            state_write_failed |= saved.is_err();
-            saved
-        });
-        if !publish_this_cycle
-            || state_write_failed
-            || entry.hold.is_some()
-            || attempt >= 2
-            || !result.as_ref().is_err_and(|error| error.contains("push:"))
-        {
-            break result;
-        }
-        attempt += 1;
-        log.info(format_args!(
-            "repo-{id}: refreshing refs after unsuccessful push ({attempt}/2)"
-        ));
-    };
+    if retry_integration(store, &repo, &mut entry)? {
+        log.info(format_args!("repo-{id}: automatic recovery completed"));
+    }
+    let result = tree::sync(store, &repo, &note, |hold| {
+        entry.hold = hold;
+        let saved = store.save_entry(id, &entry);
+        state_write_failed |= saved.is_err();
+        saved
+    });
     // A failed atomic replacement may already have reached disk. Never overwrite
     // that uncertain state with a later error/status update.
     if state_write_failed {
@@ -117,7 +88,7 @@ pub(crate) fn sync_locked(
         Ok(outcome) => {
             let event = match *outcome {
                 CONFLICT_RESOLVED => Some(CONFLICT_RESOLVED),
-                SYNC_PENDING => Some("approval_required"),
+
                 _ => None,
             };
             (event, (*outcome).to_owned())
@@ -146,6 +117,27 @@ pub(crate) fn sync_locked(
         log.info(format_args!("repo-{id}: sync completed ({outcome})"));
     }
     result
+}
+
+/// 복구 상태를 제한된 횟수만큼 전이하고 나머지는 스케줄러의 오류 재시도로 넘긴다.
+fn retry_integration(store: &Store, repo: &Repo, entry: &mut state::Entry) -> Result<bool, String> {
+    let recovered = entry.hold.is_some();
+    for _ in 0..3 {
+        match &entry.hold {
+            None => return Ok(recovered),
+            Some(Hold::Active { .. }) => tree::retry_integration(store, repo, entry)?,
+            Some(Hold::Pending { .. } | Hold::Publishing { .. }) => {
+                tree::publish_or_reconcile(store, repo, entry)?;
+            }
+            Some(Hold::Integrating | Hold::Blocked | Hold::Detach { .. }) => {
+                return Err("automatic recovery lacks sufficient current Git evidence".into());
+            }
+        }
+    }
+    if entry.hold.is_some() {
+        return Err("automatic recovery will continue on the next sync".into());
+    }
+    Ok(recovered)
 }
 
 /// 전송할 이벤트가 있을 때 웹훅 설정을 조회하고, 알림이 꺼져 있지 않으면 최신 이벤트를 대기 상태에 반영한다.

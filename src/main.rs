@@ -15,7 +15,7 @@ mod tree;
 mod webhook;
 
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
-use config::{APP_NAME, DEFAULT_AUTO_PUSH, REGISTRY_LOCK, SYNC_INTERVAL_SECS};
+use config::{APP_NAME, REGISTRY_LOCK, SYNC_INTERVAL_SECS};
 use logger::{ConsoleLogger, Logger};
 use runtime::{lock_repo, run, state_name, sync_one};
 use serde::{Deserialize, Serialize};
@@ -57,9 +57,7 @@ enum Action {
         /// Absolute path to the agent executable.
         #[arg(long, requires = "agent")]
         agent_bin: Option<PathBuf>,
-        /// Push agent-resolved merges automatically.
-        #[arg(long, default_value_t = DEFAULT_AUTO_PUSH, action = ArgAction::Set)]
-        auto_push: bool,
+
         /// Name of the environment variable containing the webhook URL.
         #[arg(long)]
         webhook_env: Option<String>,
@@ -71,22 +69,7 @@ enum Action {
     },
     /// Synchronize one repository now.
     Sync { path: PathBuf },
-    /// Push the exact resolved commit awaiting approval.
-    Approve { path: PathBuf },
-    /// Reintegrate a diverged pending commit without pushing; requires fresh approval.
-    Reconcile { path: PathBuf },
-    /// Recover a detached submodule or continue its rebase, then synchronize the registered tree.
-    RecoverDetached {
-        /// Registered root working tree.
-        path: PathBuf,
-        /// Registered submodule path relative to the root (e.g. mid/leaf).
-        module: PathBuf,
-        /// Display the recovery mode and upstream commit.
-        #[arg(long)]
-        inspect: bool,
-    },
-    /// Clear a blocked state after manually cleaning up the Git operation.
-    Resume { path: PathBuf },
+
     /// Unregister a repository without changing its working tree.
     Remove { path: PathBuf },
     /// Run the synchronization daemon in the foreground (alias: run).
@@ -101,10 +84,7 @@ impl Action {
             Self::Add { .. } => "add",
             Self::Status { .. } => "status",
             Self::Sync { .. } => "sync",
-            Self::Approve { .. } => "approve",
-            Self::Reconcile { .. } => "reconcile",
-            Self::RecoverDetached { .. } => "recover-detached",
-            Self::Resume { .. } => "resume",
+
             Self::Remove { .. } => "remove",
             Self::Daemon => "daemon",
         }
@@ -138,7 +118,6 @@ struct Repo {
     interval: u64,
     agent: Option<String>,
     agent_bin: Option<PathBuf>,
-    auto_push: bool,
     webhook_env: Option<String>,
 }
 
@@ -154,7 +133,8 @@ enum Hold {
     Active {
         operation: recovery::Operation,
     },
-    Approved {
+    #[serde(alias = "approved")]
+    Publishing {
         commit: String,
         module: Option<PathBuf>,
         target: git::Target,
@@ -225,7 +205,6 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
             interval,
             agent,
             agent_bin,
-            auto_push,
             webhook_env,
         } => {
             let path = fs::canonicalize(path).map_err(|e| format!("repository path: {e}"))?;
@@ -264,7 +243,6 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
                 interval,
                 agent: agent.map(|a| a.name().into()),
                 agent_bin,
-                auto_push,
                 webhook_env,
             });
             store.save_registry(&registry)?;
@@ -282,45 +260,12 @@ fn execute(store: &Store, action: Action) -> Result<(), String> {
                 sync_one(store, id, sync_commit::Trigger::Manual)?
             ));
         }
-        Action::Approve { path } => {
-            let repo = by_path(store, &path)?;
-            let _guard = lock_repo(store, repo.id)?;
-            let mut entry = store.entry(repo.id)?;
-            tree::approve(store, &repo, &mut entry)?;
-            log.info(format_args!("approved and pushed repo-{}", repo.id));
-            log.output(format_args!("approved and pushed"));
-        }
-        Action::Reconcile { path } => {
-            let repo = by_path(store, &path)?;
-            let _guard = lock_repo(store, repo.id)?;
-            let mut entry = store.entry(repo.id)?;
-            tree::reconcile(store, &repo, &mut entry)?;
-            log.info(format_args!("reconciled repo-{}", repo.id));
-            log.output(format_args!("{}", state_name(&entry.hold)));
-        }
-        Action::RecoverDetached {
-            path,
-            module,
-            inspect,
-        } => {
-            let report = tree::recover_and_publish(store, &path, &module, inspect)?;
-            log.output(format_args!("{report}"));
-        }
-        Action::Resume { path } => {
-            let repo = by_path(store, &path)?;
-            let _guard = lock_repo(store, repo.id)?;
-            let mut entry = store.entry(repo.id)?;
-            tree::resume(store, &repo, &mut entry)?;
-            log.info(format_args!("recovery checked repo-{}", repo.id));
-            log.output(format_args!("{}", state_name(&entry.hold)));
-        }
+
         Action::Remove { path } => {
             let _registry = store.lock(REGISTRY_LOCK)?.ok_or("registry is busy")?;
             let repo = by_path(store, &path)?;
             let _guard = lock_repo(store, repo.id)?;
-            if store.entry(repo.id)?.hold.is_some() {
-                return Err("clear recovery state before removing the repository".into());
-            }
+
             let mut registry = store.registry()?;
             registry.repos.retain(|r| r.id != repo.id);
             store.save_registry(&registry)?;
@@ -348,9 +293,9 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
         let entry = store.entry(repo.id)?;
         let (pending, pending_module) = match &entry.hold {
             Some(Hold::Detach { module, .. }) => (None, Some(module.as_path())),
-            Some(Hold::Pending { commit, module, .. } | Hold::Approved { commit, module, .. }) => {
-                (Some(commit), module.as_deref())
-            }
+            Some(
+                Hold::Pending { commit, module, .. } | Hold::Publishing { commit, module, .. },
+            ) => (Some(commit), module.as_deref()),
             Some(Hold::Active { operation })
                 if matches!(
                     operation.stage,
@@ -362,7 +307,7 @@ fn show(store: &Store, json: bool) -> Result<(), String> {
             _ => (None, None),
         };
         if json {
-            rows.push(serde_json::json!({ "id": format!("repo-{}", repo.id), "path": repo.path, "interval": repo.interval, "agent": repo.agent, "auto_push": repo.auto_push, "state": state_name(&entry.hold), "last": entry.last, "pending_commit": pending, "pending_module": pending_module, "submodules": repo.modules.len() }));
+            rows.push(serde_json::json!({ "id": format!("repo-{}", repo.id), "path": repo.path, "interval": repo.interval, "agent": repo.agent, "state": state_name(&entry.hold), "last": entry.last, "pending_commit": pending, "pending_module": pending_module, "submodules": repo.modules.len() }));
         } else {
             store.logger().output(format_args!(
                 "repo-{}\t{}\t{}s\t{}\t{}",

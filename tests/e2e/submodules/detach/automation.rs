@@ -1,13 +1,5 @@
 use super::*;
 
-fn recover(f: &Fixture, inspect: bool) -> Output {
-    let mut args = vec!["recover-detached", path_str(&f.root), "mid/leaf"];
-    if inspect {
-        args.push("--inspect");
-    }
-    f.cli(&args)
-}
-
 fn register_agent(f: &Fixture) {
     let agent = f.tmp.path().join("resolve-conflict");
     fs::write(
@@ -26,8 +18,6 @@ fn register_agent(f: &Fixture) {
             "hermes",
             "--agent-bin",
             path_str(&agent),
-            "--auto-push",
-            "false",
         ]),
         &["add"],
     );
@@ -51,22 +41,6 @@ fn assert_published(f: &Fixture) -> String {
 }
 
 #[test]
-fn inspection_preserves_detached_checkout_then_command_publishes_nested_gitlinks() {
-    let f = Fixture::new();
-    let commit = detached_commit(&f);
-    f.register();
-    let before = f.remote_tips();
-    assert!(
-        checked(recover(&f, true), &["recover-detached", "--inspect"])
-            .contains("attach detached work")
-    );
-    assert_detached(&f, &commit);
-    assert_eq!(f.remote_tips(), before);
-    checked(recover(&f, false), &["recover-detached"]);
-    assert_eq!(assert_published(&f), commit);
-}
-
-#[test]
 fn failed_child_push_keeps_ancestor_refs_at_their_original_commits() {
     let f = Fixture::new();
     detached_commit(&f);
@@ -75,7 +49,7 @@ fn failed_child_push_keeps_ancestor_refs_at_their_original_commits() {
     let hook = f.leaf_remote.join("hooks/pre-receive");
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(!recover(&f, false).status.success());
+    f.assert_sync_refused();
     assert_eq!(f.remote_tips(), before);
     f.assert_parents_unchanged(&before[0], &before[1]);
 }
@@ -88,7 +62,7 @@ fn dirty_detached_conflict_is_resolved_and_published() {
     let upstream = remote_conflict(&f);
     fs::write(f.leaf.join("base"), "detached edit\n").unwrap();
     fs::write(f.leaf.join("new-file"), "untracked local work\n").unwrap();
-    checked(recover(&f, false), &["recover-detached"]);
+    f.sync();
     assert_published(&f);
     assert_eq!(
         git(&f.leaf_remote, &["show", "main:base"]),
@@ -123,7 +97,7 @@ fn conflicted_rebase_is_continued_and_published() {
         .unwrap();
     assert!(!rebase.status.success());
     assert!(!git(&f.leaf, &["ls-files", "-u"]).is_empty());
-    checked(recover(&f, false), &["recover-detached"]);
+    f.sync();
     assert_published(&f);
     assert_eq!(
         git(&f.leaf_remote, &["show", "main:base"]),
@@ -135,14 +109,15 @@ fn conflicted_rebase_is_continued_and_published() {
     );
 }
 #[test]
-fn temporary_push_rejection_is_retried_during_recovery() {
+fn temporary_push_rejection_is_retried_after_recovery() {
     let f = Fixture::new();
     let commit = detached_commit(&f);
     f.register();
     let hook = f.leaf_remote.join("hooks/pre-receive");
     fs::write(&hook, "#!/bin/sh\nif [ ! -e hooks/push-attempted ]; then\n  : > hooks/push-attempted\n  exit 1\nfi\nexit 0\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
-    checked(recover(&f, false), &["recover-detached"]);
+    f.assert_sync_refused();
+    f.sync();
     assert!(f.leaf_remote.join("hooks/push-attempted").exists());
     assert_eq!(assert_published(&f), commit);
 }

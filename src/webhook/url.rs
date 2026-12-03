@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-/// 안전한 HTTPS 또는 리터럴 루프백 HTTP URL에 사용할 curl 프로토콜 제한을 반환한다.
+/// HTTPS 또는 리터럴 루프백 HTTP URL에 사용할 curl 프로토콜 제한을 반환한다.
 /// 금지 문자, 빈 호스트 또는 허용되지 않은 스킴은 오류로 반환한다.
 pub(super) fn allowed_protocol(url: &str) -> Result<&'static str, &'static str> {
     if url

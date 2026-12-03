@@ -8,7 +8,7 @@ use crate::{
     Hold, Repo,
     commit_message::{self, Prepared},
     config::{
-        CONFLICT_RESOLVED, MERGE_COMMIT_MESSAGE, SNAPSHOT_COMMIT_MESSAGE, SYNC_PENDING, SYNC_READY,
+        CONFLICT_RESOLVED, MERGE_COMMIT_MESSAGE, SNAPSHOT_COMMIT_MESSAGE, SYNC_READY,
         SYNC_UNCHANGED,
     },
     recovery::{CommitEvidence, Operation, Stage},
@@ -65,7 +65,6 @@ pub(crate) fn sync_node(
         initial_head: initial_head.clone(),
         current: initial_head,
         incoming: incoming.clone(),
-        auto_push: repo.auto_push,
         stage: Stage::Snapshot,
         blocked: false,
         snapshot: None,
@@ -200,50 +199,29 @@ pub(crate) fn sync_node(
     let parents = [current.as_str(), incoming.as_str()];
     let kind = if resolved { "conflict-merge" } else { "merge" };
     let draft = commit_message::prepare(store, repo, scope, kind, &parents, MERGE_COMMIT_MESSAGE)?;
-    let mut message = note.message(draft.as_ref().map_or(MERGE_COMMIT_MESSAGE, |m| &m.text));
-    let mut evidence = None;
-    if !resolved || draft.is_some() {
-        check_merge(root, &current, &incoming)?;
-        let saved = if resolved {
-            CommitEvidence {
-                tree: draft
-                    .as_ref()
-                    .expect("prepared conflict message")
-                    .tree
-                    .clone(),
-                message,
-            }
-        } else {
-            commit_evidence(store, root, message, draft.as_ref())?
-        };
-        message = saved.message.clone();
-        operation.stage = if resolved {
-            Stage::ConflictMessage(saved.clone())
-        } else {
-            Stage::CleanMerge(saved.clone())
-        };
-        hold(Some(Hold::Active { operation }))?;
-        evidence = Some(saved);
-    }
+    let message = note.message(draft.as_ref().map_or(MERGE_COMMIT_MESSAGE, |m| &m.text));
+    check_merge(root, &current, &incoming)?;
+    let evidence = if let (true, Some(prepared)) = (resolved, &draft) {
+        CommitEvidence {
+            tree: prepared.tree.clone(),
+            message,
+        }
+    } else {
+        commit_evidence(store, root, message, draft.as_ref())?
+    };
+    operation.stage = if resolved {
+        Stage::ConflictMessage(evidence.clone())
+    } else {
+        Stage::CleanMerge(evidence.clone())
+    };
+    hold(Some(Hold::Active { operation }))?;
     if let Some(candidate) = &draft {
         candidate.recheck(repo, scope, &parents)?;
     }
-    commit_message::commit(root, "commit merge", &message, draft.is_some())?;
+    commit_message::commit(root, "commit merge", &evidence.message, true)?;
     let merged = head(root)?;
-    if draft.is_some()
-        && let Some(saved) = evidence
-    {
-        Prepared::verify(root, &merged, &parents, &saved)?;
-    }
+    Prepared::verify(root, &merged, &parents, &evidence)?;
     scope.verify_outgoing(&merged, &incoming)?;
-    if resolved && !repo.auto_push {
-        hold(Some(Hold::Pending {
-            commit: merged,
-            module: None,
-            target: Some(repo.target.clone()),
-        }))?;
-        return Ok(SYNC_PENDING);
-    }
     publish(repo, &merged, &mut hold)?;
     Ok(if resolved {
         CONFLICT_RESOLVED

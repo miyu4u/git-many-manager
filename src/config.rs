@@ -33,8 +33,7 @@ pub(crate) const PRIVATE_DIR_MODE: u32 = 0o700;
 pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 /// CLI와 레지스트리가 공통으로 허용하는 동기화 주기(초)다.
 pub(crate) const SYNC_INTERVAL_SECS: RangeInclusive<u64> = 1..=31_536_000;
-/// 등록 시 충돌 해결 커밋의 자동 게시를 활성화하는 기본값이다.
-pub(crate) const DEFAULT_AUTO_PUSH: bool = true;
+
 /// 등록된 저장소를 읽고 실행할 작업을 확인하는 간격이다.
 pub(crate) const SCHEDULER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// 스케줄러가 동시에 실행하는 저장소 작업 수의 상한이다.
@@ -66,7 +65,7 @@ pub(crate) const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub(crate) const SYNC_READY: &str = "ready";
 /// 로컬과 원격의 커밋이 같을 때의 동기화 결과다.
 pub(crate) const SYNC_UNCHANGED: &str = "unchanged";
-/// 해결 커밋의 승인을 기다릴 때의 동기화 결과 및 상태 조회 값이다.
+/// 게시할 커밋을 복구하고 있을 때의 상태 조회 값이다.
 pub(crate) const SYNC_PENDING: &str = "pending";
 /// 충돌을 해결하고 게시했을 때의 동기화 결과 및 웹훅 이벤트다.
 pub(crate) const CONFLICT_RESOLVED: &str = "conflict_resolved";

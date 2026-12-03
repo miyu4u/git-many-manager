@@ -5,123 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// 등록된 서브모듈을 복구하고 같은 저장소 잠금 아래에서 원격 동기화를 실행한다.
-pub(crate) fn run(
-    store: &Store,
-    path: &Path,
-    module: &Path,
-    inspect_only: bool,
-) -> Result<String, String> {
-    let path = crate::resolve_path(path)?;
-    let _registry = store
-        .lock(crate::config::REGISTRY_LOCK)?
-        .ok_or("registry is busy")?;
-    let mut registry = store.registry()?;
-    let repo = registry
-        .repos
-        .iter_mut()
-        .find(|repo| repo.path == path)
-        .ok_or("specify the registered root working tree")?;
-    let id = repo.id;
-    let _guard = crate::lock_repo(store, id)?;
-    let mut entry = store.entry(id)?;
-    let resuming = match &entry.hold {
-        None => false,
-        Some(crate::Hold::Detach { module: held, .. }) if held == module => true,
-        _ => return Err("another operation owns the registered tree".into()),
-    };
-    let slot = repo
-        .modules
-        .iter()
-        .position(|candidate| candidate.path.as_os_str() == module.as_os_str())
-        .ok_or("specify the exact registered, root-relative submodule path")?;
-    let root = repo.path.join(module);
-    let rebasing = pending_rebase(&root)?;
-    let attached = super::check_inventory(store, repo, slot, rebasing)?;
-    if attached.is_some() && !resuming && repo.modules[slot].target.is_none() {
-        return Err("attached main differs from the registration".into());
-    }
-    if !rebasing {
-        git::idle(&root)?;
-    }
-    let parents = inspect::Parents::read(repo, module)?;
-    if parents.head != parents.index {
-        return Err("parent has a staged gitlink change".into());
-    }
-    let local = inspect::Local::read(&root)?;
-    let upstream = inspect::remote_main(store, &root)?;
-    let tracking = git::tracking_destination(&root, "origin", MAIN)?
-        .ok_or("origin fetch refspec does not map main")?;
-    if tracking.starts_with("refs/git-many-manager/") {
-        return Err("origin/main maps into recovery refs".into());
-    }
-    if inspect_only {
-        let mode = if resuming {
-            "resume detached recovery"
-        } else if attached.is_some() {
-            "synchronize attached main"
-        } else if rebasing {
-            "continue rebase"
-        } else {
-            "attach detached work"
-        };
-        return Ok(format!(
-            "path: {}\nmode: {mode}\nlocal HEAD: {}\norigin/main: {upstream}",
-            root.display(),
-            local.head
-        ));
-    }
-    let scope = Scope {
-        store,
-        repo,
-        prefix: module,
-    };
-    let report = if resuming {
-        super::recover(store, repo, module, &mut entry)?
-    } else if attached.is_some() {
-        format!("synchronizing: {}", root.display())
-    } else if rebasing {
-        continue_rebase(store, repo, &scope, &root, &upstream, slot, &parents)?;
-        git::idle(&root)?;
-        let target = super::check_inventory(store, repo, slot, false)?
-            .ok_or("rebase did not attach main")?;
-        let head = git::head(&root)?;
-        checkout_tree(&scope, &head)?;
-        if !git::ancestor(&root, &parents.head, &head)?
-            || inspect::Parents::read(repo, module)? != parents
-        {
-            return Err("rebased history does not preserve the recorded parent link".into());
-        }
-        repo.modules[slot].target = Some(target);
-        repo.modules[slot].endpoint.clear();
-        format!("recovered: main at {head} after rebase")
-    } else {
-        inspect::available(&root, false)?;
-        if !git::ancestor(&root, &parents.head, &local.head)?
-            || local
-                .main
-                .as_ref()
-                .is_some_and(|main| !git::ancestor(&root, main, &local.head).unwrap_or(false))
-        {
-            return Err(
-                "detached HEAD must include the parent gitlink and local main history".into(),
-            );
-        }
-        snapshot(&scope, &root)?;
-        super::recover(store, repo, module, &mut entry)?
-    };
-    let sync_repo = repo.clone();
-    store.save_registry(&registry)?;
-    if entry.hold.is_some() {
-        entry.hold = None;
-        store.save_entry(id, &entry)?;
-    }
-    drop(_registry);
-    let outcome =
-        crate::runtime::sync_locked(store, sync_repo, crate::sync_commit::Trigger::Manual, true)?;
-    Ok(format!("{report}\nsync: {outcome}"))
-}
-
 #[derive(PartialEq)]
 struct Rebase {
     directory: PathBuf,
@@ -263,7 +146,7 @@ pub(super) fn continue_rebase(
                 &index,
                 &current.current,
                 &current.patch,
-                &verify,
+                verify,
             )?;
         }
         verify()?;

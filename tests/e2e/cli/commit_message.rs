@@ -130,7 +130,7 @@ fn hook_mismatch_is_held(_: ()) {
         git(&f.local, &["show", "-s", "--format=%s", "HEAD"]),
         "Hook changed"
     );
-    assert!(!f.output(&["resume", path]).status.success());
+    assert!(!f.output(&["sync", path]).status.success());
     assert_eq!(reconcile::tip(&f.remote), before);
 }
 
@@ -154,53 +154,40 @@ fn changed_index_aborts_commit(_: ()) {
     assert_eq!(reconcile::tip(&f.remote), before);
 }
 
-#[test_case((); "충돌 해결 에이전트와 메시지 하네스를 따로 호출하고 승인 전 원격을 유지한다")]
-fn generated_conflict_waits_for_approval(_: ()) {
+#[test_case((); "충돌 해결과 메시지 생성을 따로 실행한 뒤 원격에 게시한다")]
+fn generated_conflict_is_published(_: ()) {
     let f = Fixture::new();
     let script = f.script();
-    f.add(&[
-        "--agent",
-        "omp",
-        "--agent-bin",
-        script.to_str().unwrap(),
-        "--auto-push",
-        "false",
-    ]);
+    f.add(&["--agent", "omp", "--agent-bin", script.to_str().unwrap()]);
     let calls = configure(&f, REPLY);
     f.upstream_change("shared", "remote\n");
     fs::write(f.local.join("shared"), "local\n").unwrap();
     let upstream = reconcile::tip(&f.remote);
-    assert!(f.sync().contains("pending"));
+    f.sync();
     let candidate = reconcile::tip(&f.local);
-    reconcile::assert_pending(&f, &candidate);
-    assert_eq!(reconcile::tip(&f.remote), upstream);
+    assert_eq!(git(&f.remote, &["rev-parse", "main^2"]), upstream);
     let rows = read_calls(&calls);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["kind"], "snapshot");
     assert_eq!(rows[1]["kind"], "conflict-merge");
     let result = git(&f.local, &["show", "-s", "--format=%B", "HEAD"]);
     assert!(result.contains("Generated fixture"));
-    assert!(result.contains("Conflict-Auto-Push: false"));
-    f.ok(&["approve", f.local.to_str().unwrap()]);
     assert_eq!(reconcile::tip(&f.remote), candidate);
 }
 
-#[test_case((); "재통합 생성 메시지를 저장한 커밋은 새 승인까지 원격을 유지한다")]
+#[test_case((); "자동 재통합으로 생성한 메시지와 양쪽 부모를 원격에 게시한다")]
 fn generated_reconciliation(_: ()) {
     let f = reconcile::pending();
     let calls = configure(&f, REPLY);
     f.upstream_change("later", "remote\n");
     let upstream = reconcile::tip(&f.remote);
-    let path = f.local.to_str().unwrap();
-    f.ok(&["reconcile", path]);
+    f.sync();
     let candidate = reconcile::tip(&f.local);
-    reconcile::assert_pending(&f, &candidate);
-    assert_eq!(reconcile::tip(&f.remote), upstream);
+    assert_eq!(git(&f.remote, &["rev-parse", "main^2"]), upstream);
     assert_eq!(read_calls(&calls)[0]["kind"], "reconcile");
     assert_eq!(
         git(&f.local, &["show", "-s", "--format=%s", "HEAD"]),
         "Generated fixture"
     );
-    f.ok(&["approve", path]);
     assert_eq!(reconcile::tip(&f.remote), candidate);
 }

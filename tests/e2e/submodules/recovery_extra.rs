@@ -4,9 +4,6 @@ use super::*;
 fn leaf_clean_merge_recovers_then_sync_publishes_child_and_parent_gitlinks() {
     let (f, before, merged) = super::recovery_quality::interrupted_clean_merge();
 
-    let args = ["resume", path_str(&f.root)];
-    checked(f.cli(&args), &args);
-    assert_eq!(f.status()[0]["state"], "ready");
     assert_eq!(f.remote_tips(), before);
     f.assert_parents_unchanged(&before[0], &before[1]);
     f.sync();
@@ -46,9 +43,7 @@ fn unchanged_nested_state_io() {
 fn killed_after_leaf_snapshot_recovers_recorded_commit() {
     use std::os::unix::process::ExitStatusExt;
     let f = Fixture::new();
-    let mut args = f.add_args().to_vec();
-    args.extend(["--auto-push", "false"]);
-    checked(f.cli(&args), &args);
+    f.register();
     let before = f.remote_tips();
     fs::write(f.leaf.join("base"), "snapshot\n").unwrap();
     let git_dir = PathBuf::from(git(&f.leaf, &["rev-parse", "--absolute-git-dir"]));
@@ -64,8 +59,6 @@ fn killed_after_leaf_snapshot_recovers_recorded_commit() {
     assert_eq!(state["hold"]["operation"]["module"], "mid/leaf");
     assert_eq!(f.remote_tips(), before);
     fs::remove_file(hook).unwrap();
-    checked(f.cli(&["resume", path_str(&f.root)]), &["resume"]);
-    assert_eq!(f.remote_tips(), before);
     f.sync();
     let [root, mid, leaf] = f.remote_tips();
     assert_eq!(leaf, commit);
@@ -89,14 +82,7 @@ fn leaf_active_stage_write_errors_leave_all_remotes_unchanged() {
             fs::write(&agent, "#!/bin/sh\nprintf 'resolved\\n' > base\n").unwrap();
             fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
             let mut args = f.add_args().to_vec();
-            args.extend([
-                "--agent",
-                "omp",
-                "--agent-bin",
-                path_str(&agent),
-                "--auto-push",
-                "false",
-            ]);
+            args.extend(["--agent", "omp", "--agent-bin", path_str(&agent)]);
             checked(f.cli(&args), &args);
             let [root, mid, leaf] = f.remote_tips();
             let initial = tip(&f.leaf, "HEAD");

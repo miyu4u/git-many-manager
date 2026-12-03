@@ -21,7 +21,7 @@ fn intervals_upstream_and_remove_preserve_worktree_and_registry() {
         f.ok(&["add", path, "--interval", interval]);
         let rows: serde_json::Value = serde_json::from_str(&f.ok(&["status", "--json"])).unwrap();
         assert_eq!(rows[0]["interval"], interval.parse::<u64>().unwrap());
-        assert_eq!(rows[0]["auto_push"], true);
+        assert!(rows[0].get("auto_push").is_none());
         assert!(!f.output(&["add", path, "--interval", "1"]).status.success());
         fs::write(f.local.join("untracked"), "keep\n").unwrap();
         f.ok(&["remove", path]);

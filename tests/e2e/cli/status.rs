@@ -39,7 +39,7 @@ fn text_and_json_show_order_all_states_and_null_pending_fields() {
             rows[i],
             json!({
                 "id":format!("repo-{}", i+1), "path":path, "interval":1,
-                "agent":null, "auto_push":true, "state":states[i], "last":lasts[i],
+                "agent":null, "state":states[i], "last":lasts[i],
                 "pending_commit":if i == 3 { json!(commit) } else { json!(null) },
                 "pending_module":null, "submodules":0
             })
